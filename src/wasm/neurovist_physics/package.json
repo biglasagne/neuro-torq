@@ -1,0 +1,16 @@
+{
+  "name": "neurovist-physics",
+  "type": "module",
+  "description": "NeuroVIST v2 Rust/WASM Coupled XPBD Cosserat Rod, Deformable Cerebral Artery, Pulsatile Poiseuille Hemodynamics & Lagrangian Particle Engine",
+  "version": "0.2.0",
+  "files": [
+    "neurovist_physics_bg.wasm",
+    "neurovist_physics.js",
+    "neurovist_physics.d.ts"
+  ],
+  "main": "neurovist_physics.js",
+  "types": "neurovist_physics.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

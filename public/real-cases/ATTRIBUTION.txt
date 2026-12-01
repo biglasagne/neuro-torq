@@ -1,0 +1,4 @@
+Real clinical cases derived from the TopCoW 2024 MICCAI challenge dataset
+(University Hospital Zurich; https://topcow24.grand-challenge.org/), licensed CC BY-NC-SA 4.0.
+Volumes were resampled to a browser grid and re-oriented to DICOM LPS; centerline graphs were derived
+from the expert Circle of Willis masks. Occlusion scenarios are simulated for education only.

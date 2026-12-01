@@ -1,0 +1,302 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   NeuroVIST v2 — Hospital Radiology Workstation Design System
+   Calm matte neutral surfaces (Siemens ARTIS icono / Philips Azurion inspired).
+   No neon glows. IEC amber is reserved for live X-ray / flow arrest / warnings.
+   ========================================================================== */
+
+:root {
+  --bg-canvas: #090c10;
+  --bg-surface: #11161f;
+  --bg-surface-2: #0e131a;
+  --bg-control: #19212e;
+  --bg-control-hover: #202a3b;
+  --border-subtle: #263142;
+  --border-strong: #324156;
+  --ink-primary: #e2e8f0;
+  --ink-secondary: #94a3b8;
+  --ink-muted: #64748b;
+  --ink-dicom: #d8e0ea;
+  --accent-clinical: #2f6ea8;
+  --accent-clinical-hi: #5299d3;
+  --accent-xray: #d99b26;
+  --accent-ok: #10b981;
+  --accent-hazard: #dc2626;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  button {
+    font-family: inherit;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--accent-clinical-hi);
+    outline-offset: 1px;
+  }
+}
+
+/* ---------- Surfaces ---------- */
+.hosp-surface {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.hosp-inset {
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.hosp-monitor {
+  background: #05070a;
+  border: 1px solid #1a2230;
+}
+
+.hosp-zone-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  line-height: 1;
+}
+
+.tabular-nums,
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+/* ---------- Tactile matte hospital buttons ---------- */
+.hosp-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: linear-gradient(180deg, #1e2636 0%, #171e2b 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.1;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.hosp-btn:hover {
+  background: linear-gradient(180deg, #252f42 0%, #1c2433 100%);
+  border-color: var(--border-strong);
+}
+
+.hosp-btn:active {
+  transform: translateY(0.5px);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.hosp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hosp-btn-active {
+  background: linear-gradient(180deg, #2a5f92 0%, #235280 100%);
+  border-color: var(--accent-clinical-hi);
+  color: #f1f5f9;
+}
+
+.hosp-btn-active:hover {
+  background: linear-gradient(180deg, #306ca5 0%, #285a8e 100%);
+  border-color: var(--accent-clinical-hi);
+}
+
+.hosp-btn-primary {
+  background: linear-gradient(180deg, #357bb8 0%, #2a6296 100%);
+  border-color: #5a9fd6;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.hosp-btn-primary:hover {
+  background: linear-gradient(180deg, #3d86c6 0%, #2f6ba3 100%);
+}
+
+.hosp-btn-xray {
+  background: linear-gradient(180deg, #8a6416 0%, #6f500f 100%);
+  border-color: var(--accent-xray);
+  color: #fff7e0;
+}
+
+.hosp-btn-ok {
+  background: linear-gradient(180deg, #1f7a58 0%, #196548 100%);
+  border-color: #2d936c;
+  color: #eafff6;
+}
+
+.hosp-btn-hazard {
+  background: linear-gradient(180deg, #8f2f2f 0%, #752626 100%);
+  border-color: #cf4a4a;
+  color: #ffecec;
+}
+
+.hosp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: #131a25;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+}
+
+/* ---------- Slim scrollbars ---------- */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a3649;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a4a62;
+}
+
+/* ---------- Matte range sliders ---------- */
+input[type='range'].cath-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: #222d3f;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].cath-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #b9c6d8;
+  border: 2px solid #11161f;
+  box-shadow: 0 0 0 1px #4a5b73;
+}
+
+input[type='range'].cath-slider::-webkit-slider-thumb:hover {
+  background: #e2e8f0;
+}
+
+input[type='range'].cath-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #b9c6d8;
+  border: 2px solid #11161f;
+  box-shadow: 0 0 0 1px #4a5b73;
+}
+
+input[type='range'].cath-slider-amber::-webkit-slider-thumb {
+  background: var(--accent-xray);
+}
+
+input[type='range'].cath-slider-amber::-moz-range-thumb {
+  background: var(--accent-xray);
+}
+
+input[type='range'].cath-slider-rose::-webkit-slider-thumb {
+  background: #cf4a4a;
+}
+
+input[type='range'].cath-slider-rose::-moz-range-thumb {
+  background: #cf4a4a;
+}
+
+/* ---------- Live indicators (IEC amber only for beam-on) ---------- */
+@keyframes xray-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+@keyframes alert-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.animate-xray-pulse {
+  animation: xray-pulse 1.1s ease-in-out infinite;
+}
+
+.animate-vacuum-pulse {
+  animation: xray-pulse 1.6s ease-in-out infinite;
+}
+
+.animate-alert-blink {
+  animation: alert-blink 0.7s ease-in-out infinite;
+}
+
+/* Back-compat helper names used by earlier components */
+.cath-grid-bg {
+  background-color: var(--bg-canvas);
+}
+
+.cath-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.cath-bezel {
+  background: #05070a;
+  border: 1px solid #1a2230;
+}

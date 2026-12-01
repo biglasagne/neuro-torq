@@ -1,0 +1,2775 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { Crosshair, Eye, RotateCcw } from 'lucide-react';
+import {
+  CArmAngles,
+  ClinicalCase,
+  DeviceState,
+  SimulationState,
+  VascularGraph,
+  Vec3,
+  VesselNode,
+} from '../types/simulation';
+import { createCArmCamera } from '../engine/drrProjection';
+
+export interface VascularTwin3DProps {
+  clinicalCase: ClinicalCase;
+  simState?: SimulationState;
+  clotNodeId?: string;
+  clotLengthMm?: number;
+  onSelectVesselNode?: (nodeId: string) => void;
+  showCArmRays?: boolean;
+  highlightThresholdHu?: number;
+  className?: string;
+}
+
+// ============================================================================
+// LPS (mm) -> Three.js Right-Handed Y-Up Coordinate Mapping
+//   +X (Patient Left)  -> +X (Viewer Right)
+//   +Z (Superior)      -> +Y (Viewer Up)
+//   -Y (Anterior/Nose) -> +Z (Toward Viewer)
+// ============================================================================
+
+function lpsToThree(p: Vec3, target = new THREE.Vector3()): THREE.Vector3 {
+  return target.set(p.x, p.z, -p.y);
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function normalize3(v: Vec3): Vec3 {
+  const l = Math.hypot(v.x, v.y, v.z);
+  if (l < 1e-6) return { x: 0, y: 0, z: 1 };
+  return { x: v.x / l, y: v.y / l, z: v.z / l };
+}
+
+function cross3(a: Vec3, b: Vec3): Vec3 {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  };
+}
+
+function collectDownstreamSet(
+  graph: VascularGraph,
+  startNodeId: string | undefined
+): Set<string> {
+  const result = new Set<string>();
+  if (!startNodeId || !graph.nodes[startNodeId]) return result;
+  const stack = [startNodeId];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (result.has(id)) continue;
+    result.add(id);
+    const n = graph.nodes[id];
+    if (n) {
+      for (let i = 0; i < n.childrenIds.length; i++) {
+        stack.push(n.childrenIds[i]);
+      }
+    }
+  }
+  return result;
+}
+
+function collectClotSpanNodes(
+  graph: VascularGraph,
+  anchorId: string | undefined,
+  lengthMm: number
+): VesselNode[] {
+  if (!anchorId || !graph.nodes[anchorId]) return [];
+  const out: VesselNode[] = [];
+  let cur: VesselNode | undefined = graph.nodes[anchorId];
+  let accum = 0;
+  while (cur) {
+    out.push(cur);
+    if (accum >= lengthMm || cur.childrenIds.length === 0) break;
+    // Follow largest caliber child (main trunk)
+    let bestChild: VesselNode | undefined;
+    for (const cid of cur.childrenIds) {
+      const c = graph.nodes[cid];
+      if (c && (!bestChild || c.radius > bestChild.radius)) {
+        bestChild = c;
+      }
+    }
+    if (!bestChild) break;
+    const d = Math.hypot(
+      bestChild.position.x - cur.position.x,
+      bestChild.position.y - cur.position.y,
+      bestChild.position.z - cur.position.z
+    );
+    accum += d;
+    cur = bestChild;
+  }
+  return out;
+}
+
+// ============================================================================
+// Procedural Smooth Merged Vascular Tree BufferGeometry Builder
+// ============================================================================
+
+const TREE_RADIAL_SEGS = 6;
+const JOINT_LAT_SEGS = 4;
+const JOINT_LON_SEGS = 6;
+
+interface VesselTreeBuild {
+  geometry: THREE.BufferGeometry;
+  /** Maps nodeId -> array of vertex index ranges [start, count] for real-time perfusion coloring */
+  nodeVertexRanges: Map<string, Array<[number, number]>>;
+  edgeList: Array<{ parentId: string; childId: string; a: THREE.Vector3; b: THREE.Vector3 }>;
+  /** nodeId -> index into graph.orderedNodeIds (aligned with deformation buffers) */
+  nodeIndex: Map<string, number>;
+  /** Rest LPS positions aligned with graph.orderedNodeIds (N * 3) */
+  restLps: Float32Array;
+  /** Per-edge (aligned with edgeList) deformation metadata for the tight per-frame update loop */
+  edgeParentIdx: Int32Array;
+  edgeChildIdx: Int32Array;
+  edgeBaseVert: Int32Array;
+  edgeRadiusA: Float32Array;
+  edgeRadiusB: Float32Array;
+  /** Per-edge transported ring frame axis u (Three space, 3 per edge) */
+  edgeFrameU: Float32Array;
+  /** Junction spheres */
+  jointNodeIdx: Int32Array;
+  jointBaseVert: Int32Array;
+  jointRadius: Float32Array;
+  /** Unit sphere offsets for one junction sphere ((lat+1)*(lon+1) * 3) */
+  jointUnit: Float32Array;
+}
+
+function buildVascularTreeGeometry(graph: VascularGraph): VesselTreeBuild {
+  const radialSegs = TREE_RADIAL_SEGS;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const nodeVertexRanges = new Map<string, Array<[number, number]>>();
+  const edgeList: VesselTreeBuild['edgeList'] = [];
+
+  const nodeIndex = new Map<string, number>();
+  const N = graph.orderedNodeIds.length;
+  const restLps = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const id = graph.orderedNodeIds[i];
+    nodeIndex.set(id, i);
+    const p = graph.nodes[id]?.position;
+    if (p) {
+      restLps[i * 3] = p.x;
+      restLps[i * 3 + 1] = p.y;
+      restLps[i * 3 + 2] = p.z;
+    }
+  }
+
+  const eParent: number[] = [];
+  const eChild: number[] = [];
+  const eBase: number[] = [];
+  const eRA: number[] = [];
+  const eRB: number[] = [];
+  const eU: number[] = [];
+
+  const registerRange = (nodeId: string, start: number, count: number) => {
+    let arr = nodeVertexRanges.get(nodeId);
+    if (!arr) {
+      arr = [];
+      nodeVertexRanges.set(nodeId, arr);
+    }
+    arr.push([start, count]);
+  };
+
+  const pA = new THREE.Vector3();
+  const pB = new THREE.Vector3();
+  const dir = new THREE.Vector3();
+  const ref = new THREE.Vector3();
+  const u = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  const nVec = new THREE.Vector3();
+
+  // Build tapered tubular segments for every parent -> child edge
+  for (let i = 0; i < graph.orderedNodeIds.length; i++) {
+    const childId = graph.orderedNodeIds[i];
+    const child = graph.nodes[childId];
+    if (!child || !child.parentId) continue;
+    const parent = graph.nodes[child.parentId];
+    if (!parent) continue;
+    const parentIdx = nodeIndex.get(parent.id);
+    if (parentIdx === undefined) continue;
+
+    lpsToThree(parent.position, pA);
+    lpsToThree(child.position, pB);
+    dir.subVectors(pB, pA);
+    const len = dir.length();
+    if (len < 0.05) continue;
+    dir.divideScalar(len);
+
+    edgeList.push({
+      parentId: parent.id,
+      childId: child.id,
+      a: pA.clone(),
+      b: pB.clone(),
+    });
+
+    // Stable perpendicular frame
+    if (Math.abs(dir.y) < 0.9) ref.set(0, 1, 0);
+    else ref.set(1, 0, 0);
+    u.crossVectors(dir, ref).normalize();
+    v.crossVectors(dir, u).normalize();
+
+    const rA = Math.max(0.3, parent.radius);
+    const rB = Math.max(0.3, child.radius);
+
+    const baseVert = positions.length / 3;
+    const ringVerts = radialSegs + 1;
+
+    eParent.push(parentIdx);
+    eChild.push(i);
+    eBase.push(baseVert);
+    eRA.push(rA);
+    eRB.push(rB);
+    eU.push(u.x, u.y, u.z);
+
+    // Slight overlap (0.28 mm) at joints prevents tiny cracks around tight carotid siphon curves
+    const padA = Math.min(0.28, len * 0.15);
+    const padB = Math.min(0.28, len * 0.15);
+
+    // Ring 0 (parent side)
+    for (let s = 0; s <= radialSegs; s++) {
+      const a = (s / radialSegs) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      nVec
+        .set(
+          u.x * ca + v.x * sa,
+          u.y * ca + v.y * sa,
+          u.z * ca + v.z * sa
+        )
+        .normalize();
+      positions.push(
+        pA.x - dir.x * padA + nVec.x * rA,
+        pA.y - dir.y * padA + nVec.y * rA,
+        pA.z - dir.z * padA + nVec.z * rA
+      );
+      normals.push(nVec.x, nVec.y, nVec.z);
+      colors.push(0.85, 0.2, 0.3);
+    }
+
+    // Ring 1 (child side)
+    for (let s = 0; s <= radialSegs; s++) {
+      const a = (s / radialSegs) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      nVec
+        .set(
+          u.x * ca + v.x * sa,
+          u.y * ca + v.y * sa,
+          u.z * ca + v.z * sa
+        )
+        .normalize();
+      positions.push(
+        pB.x + dir.x * padB + nVec.x * rB,
+        pB.y + dir.y * padB + nVec.y * rB,
+        pB.z + dir.z * padB + nVec.z * rB
+      );
+      normals.push(nVec.x, nVec.y, nVec.z);
+      colors.push(0.85, 0.2, 0.3);
+    }
+
+    for (let s = 0; s < radialSegs; s++) {
+      const i0 = baseVert + s;
+      const i1 = baseVert + s + 1;
+      const i2 = baseVert + ringVerts + s;
+      const i3 = baseVert + ringVerts + s + 1;
+      indices.push(i0, i2, i1);
+      indices.push(i1, i2, i3);
+    }
+
+    registerRange(parent.id, baseVert, ringVerts);
+    registerRange(child.id, baseVert + ringVerts, ringVerts);
+  }
+
+  // Unit sphere template for junction spheres
+  const latSegs = JOINT_LAT_SEGS;
+  const lonSegs = JOINT_LON_SEGS;
+  const jointUnit = new Float32Array((latSegs + 1) * (lonSegs + 1) * 3);
+  {
+    let k = 0;
+    for (let lat = 0; lat <= latSegs; lat++) {
+      const phi = (lat / latSegs) * Math.PI;
+      const sp = Math.sin(phi);
+      const cp = Math.cos(phi);
+      for (let lon = 0; lon <= lonSegs; lon++) {
+        const theta = (lon / lonSegs) * Math.PI * 2;
+        jointUnit[k++] = sp * Math.cos(theta);
+        jointUnit[k++] = cp;
+        jointUnit[k++] = sp * Math.sin(theta);
+      }
+    }
+  }
+
+  const jNode: number[] = [];
+  const jBase: number[] = [];
+  const jRad: number[] = [];
+
+  // Add subtle smooth junction spheres at bifurcations & curved trunks (skip tiny terminal twigs for lean 900-node perf)
+  for (let i = 0; i < graph.orderedNodeIds.length; i++) {
+    const id = graph.orderedNodeIds[i];
+    const node = graph.nodes[id];
+    if (!node) continue;
+    const isBifurcation = node.childrenIds.length > 1;
+    const isMajorLeaf = node.childrenIds.length === 0 && node.radius >= 0.75;
+    const isSharpBend = node.curvature > 0.045 && node.radius >= 0.65;
+    if (!isBifurcation && !isMajorLeaf && !isSharpBend) continue;
+
+    lpsToThree(node.position, pA);
+    const rad = Math.max(0.34, node.radius * 1.03);
+    const baseVert = positions.length / 3;
+    jNode.push(i);
+    jBase.push(baseVert);
+    jRad.push(rad);
+
+    for (let k = 0; k < jointUnit.length; k += 3) {
+      const nx = jointUnit[k];
+      const ny = jointUnit[k + 1];
+      const nz = jointUnit[k + 2];
+      positions.push(pA.x + nx * rad, pA.y + ny * rad, pA.z + nz * rad);
+      normals.push(nx, ny, nz);
+      colors.push(0.85, 0.2, 0.3);
+    }
+
+    const row = lonSegs + 1;
+    for (let lat = 0; lat < latSegs; lat++) {
+      for (let lon = 0; lon < lonSegs; lon++) {
+        const a = baseVert + lat * row + lon;
+        const b = a + row;
+        indices.push(a, b, a + 1);
+        indices.push(a + 1, b, b + 1);
+      }
+    }
+
+    const count = (latSegs + 1) * (lonSegs + 1);
+    registerRange(id, baseVert, count);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  const posAttr = new THREE.Float32BufferAttribute(positions, 3);
+  const nrmAttr = new THREE.Float32BufferAttribute(normals, 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  nrmAttr.setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', posAttr);
+  geometry.setAttribute('normal', nrmAttr);
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeBoundingSphere();
+
+  return {
+    geometry,
+    nodeVertexRanges,
+    edgeList,
+    nodeIndex,
+    restLps,
+    edgeParentIdx: Int32Array.from(eParent),
+    edgeChildIdx: Int32Array.from(eChild),
+    edgeBaseVert: Int32Array.from(eBase),
+    edgeRadiusA: Float32Array.from(eRA),
+    edgeRadiusB: Float32Array.from(eRB),
+    edgeFrameU: Float32Array.from(eU),
+    jointNodeIdx: Int32Array.from(jNode),
+    jointBaseVert: Int32Array.from(jBase),
+    jointRadius: Float32Array.from(jRad),
+    jointUnit,
+  };
+}
+
+const RING_COS = new Float32Array(TREE_RADIAL_SEGS + 1);
+const RING_SIN = new Float32Array(TREE_RADIAL_SEGS + 1);
+for (let s = 0; s <= TREE_RADIAL_SEGS; s++) {
+  const a = (s / TREE_RADIAL_SEGS) * Math.PI * 2;
+  RING_COS[s] = Math.cos(a);
+  RING_SIN[s] = Math.sin(a);
+}
+
+/**
+ * Tight, allocation-free rewrite of the merged vessel tree vertex positions & normals from a
+ * node-position source (LPS mm, aligned with graph.orderedNodeIds). Ring frames are parallel-
+ * transported from the previous update (u' = normalize(u − d(u·d))) so rings never pop or twist.
+ * Also updates edgeList endpoints in place so centerlines & synthetic tracers follow.
+ */
+function applyTreeDeformation(
+  build: VesselTreeBuild,
+  src: Float32Array,
+  radiusScale: number,
+  nodeRadiusMul?: Float32Array | null
+): void {
+  const posAttr = build.geometry.getAttribute('position') as THREE.BufferAttribute;
+  const nrmAttr = build.geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const P = posAttr.array as Float32Array;
+  const Nn = nrmAttr.array as Float32Array;
+  const U = build.edgeFrameU;
+  const ringVerts = TREE_RADIAL_SEGS + 1;
+  const edgeCount = build.edgeBaseVert.length;
+  const edges = build.edgeList;
+
+  for (let e = 0; e < edgeCount; e++) {
+    const pNodeIdx = build.edgeParentIdx[e];
+    const cNodeIdx = build.edgeChildIdx[e];
+    const pi = pNodeIdx * 3;
+    const ci = cNodeIdx * 3;
+    // LPS -> Three: (x, z, -y)
+    const ax = src[pi];
+    const ay = src[pi + 2];
+    const az = -src[pi + 1];
+    const bx = src[ci];
+    const by = src[ci + 2];
+    const bz = -src[ci + 1];
+    let dx = bx - ax;
+    let dy = by - ay;
+    let dz = bz - az;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 1e-4) continue;
+    dx /= len;
+    dy /= len;
+    dz /= len;
+
+    const u3 = e * 3;
+    let ux = U[u3];
+    let uy = U[u3 + 1];
+    let uz = U[u3 + 2];
+    const dot = ux * dx + uy * dy + uz * dz;
+    ux -= dx * dot;
+    uy -= dy * dot;
+    uz -= dz * dot;
+    let ul = Math.sqrt(ux * ux + uy * uy + uz * uz);
+    if (ul < 1e-4) {
+      // Degenerate transport: rebuild from a stable reference axis
+      if (Math.abs(dy) < 0.9) {
+        ux = -dz; uy = 0; uz = dx; // d × (0,1,0)
+      } else {
+        ux = 0; uy = dz; uz = -dy; // d × (1,0,0)
+      }
+      ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+    }
+    ux /= ul;
+    uy /= ul;
+    uz /= ul;
+    U[u3] = ux;
+    U[u3 + 1] = uy;
+    U[u3 + 2] = uz;
+    // v = d × u
+    const vx = dy * uz - dz * uy;
+    const vy = dz * ux - dx * uz;
+    const vz = dx * uy - dy * ux;
+
+    const pad = Math.min(0.28, len * 0.15);
+    const rA = build.edgeRadiusA[e] * radiusScale * (nodeRadiusMul ? nodeRadiusMul[pNodeIdx] : 1);
+    const rB = build.edgeRadiusB[e] * radiusScale * (nodeRadiusMul ? nodeRadiusMul[cNodeIdx] : 1);
+    const oAx = ax - dx * pad;
+    const oAy = ay - dy * pad;
+    const oAz = az - dz * pad;
+    const oBx = bx + dx * pad;
+    const oBy = by + dy * pad;
+    const oBz = bz + dz * pad;
+
+    let k0 = build.edgeBaseVert[e] * 3;
+    let k1 = k0 + ringVerts * 3;
+    for (let s = 0; s <= TREE_RADIAL_SEGS; s++) {
+      const ca = RING_COS[s];
+      const sa = RING_SIN[s];
+      const nx = ux * ca + vx * sa;
+      const ny = uy * ca + vy * sa;
+      const nz = uz * ca + vz * sa;
+      P[k0] = oAx + nx * rA;
+      P[k0 + 1] = oAy + ny * rA;
+      P[k0 + 2] = oAz + nz * rA;
+      Nn[k0] = nx;
+      Nn[k0 + 1] = ny;
+      Nn[k0 + 2] = nz;
+      P[k1] = oBx + nx * rB;
+      P[k1 + 1] = oBy + ny * rB;
+      P[k1 + 2] = oBz + nz * rB;
+      Nn[k1] = nx;
+      Nn[k1 + 1] = ny;
+      Nn[k1 + 2] = nz;
+      k0 += 3;
+      k1 += 3;
+    }
+
+    const edge = edges[e];
+    edge.a.set(ax, ay, az);
+    edge.b.set(bx, by, bz);
+  }
+
+  // Junction spheres: translate + pulsate + vasospasm pinch (normals are invariant)
+  const unit = build.jointUnit;
+  const jCount = build.jointBaseVert.length;
+  for (let j = 0; j < jCount; j++) {
+    const jNodeIdx = build.jointNodeIdx[j];
+    const ni = jNodeIdx * 3;
+    const cx = src[ni];
+    const cy = src[ni + 2];
+    const cz = -src[ni + 1];
+    const r = build.jointRadius[j] * radiusScale * (nodeRadiusMul ? nodeRadiusMul[jNodeIdx] : 1);
+    let k = build.jointBaseVert[j] * 3;
+    for (let q = 0; q < unit.length; q += 3) {
+      P[k] = cx + unit[q] * r;
+      P[k + 1] = cy + unit[q + 1] * r;
+      P[k + 2] = cz + unit[q + 2] * r;
+      k += 3;
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  nrmAttr.needsUpdate = true;
+}
+
+/**
+ * Normalized systolic pressure pulse 0..1 from cardiac phase 0..1
+ * (sharp systolic upstroke peaking ~18% of cycle + small dicrotic rebound).
+ */
+function systolicPulse(phase: number): number {
+  const p = phase - Math.floor(phase);
+  const s = (p - 0.18) / 0.085;
+  const d = (p - 0.44) / 0.06;
+  return Math.min(1, Math.exp(-s * s) + 0.22 * Math.exp(-d * d));
+}
+
+/**
+ * Build translucent dural venous sinus / cortical vein tubes (Three space).
+ */
+function buildVenousSinusGroup(graph: VascularGraph, material: THREE.Material): THREE.Group {
+  const group = new THREE.Group();
+  const sinuses = graph.venousSinuses;
+  if (!sinuses || sinuses.length === 0) return group;
+  for (const s of sinuses) {
+    if (!s || !Array.isArray(s.points) || s.points.length < 2) continue;
+    const vecs: THREE.Vector3[] = [];
+    for (const p of s.points) {
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) continue;
+      const v = lpsToThree(p);
+      if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > 0.04) vecs.push(v);
+    }
+    if (vecs.length < 2) continue;
+    let rSum = 0;
+    let rCount = 0;
+    if (Array.isArray(s.radii)) {
+      for (const r of s.radii) {
+        if (Number.isFinite(r) && r > 0) {
+          rSum += r;
+          rCount++;
+        }
+      }
+    }
+    const meanR = clamp(rCount > 0 ? rSum / rCount : 2.4, 0.6, 7);
+    const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.3);
+    const geo = new THREE.TubeGeometry(curve, clamp(vecs.length * 3, 8, 140), meanR, 8, false);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.renderOrder = 1;
+    mesh.name = s.name || s.id;
+    group.add(mesh);
+  }
+  return group;
+}
+
+/** Soft round GPU particle sprite shader (per-particle RGBA, size & luminous core). */
+const PARTICLE_VERT = /* glsl */ `
+attribute vec4 aColor;
+attribute float aSize;
+attribute float aGlow;
+uniform float uScale;
+varying vec4 vColor;
+varying float vGlow;
+void main() {
+  vColor = aColor;
+  vGlow = aGlow;
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_PointSize = clamp(aSize * uScale / max(1.0, -mv.z), 1.5, 28.0);
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const PARTICLE_FRAG = /* glsl */ `
+varying vec4 vColor;
+varying float vGlow;
+void main() {
+  vec2 c = gl_PointCoord - vec2(0.5);
+  float d = length(c) * 2.0;
+  if (d > 1.0) discard;
+  float disc = 1.0 - smoothstep(0.55, 1.0, d);
+  float core = 1.0 - smoothstep(0.0, 0.45, d);
+  vec3 col = vColor.rgb + vec3(core * vGlow);
+  gl_FragColor = vec4(min(col, vec3(1.0)), vColor.a * disc);
+}
+`;
+
+interface CraniumGhostOptions {
+  /** Vault center in LPS mm */
+  center: Vec3;
+  /** Vault semi-axes in LPS mm (x = L-R, y = A-P, z = S-I) */
+  radii: Vec3;
+  /** Multiplier on shell/ring opacity (e.g. softer for TOF-MRA real scans) */
+  opacityScale: number;
+}
+
+const DEFAULT_CRANIUM: CraniumGhostOptions = {
+  center: { x: 0, y: 8, z: 22 },
+  radii: { x: 72, y: 88, z: 74 },
+  opacityScale: 1,
+};
+
+/**
+ * Fit the cranium ghost so it gently encloses every intracranial vessel node of the graph
+ * (real TopCoW anatomies can sit off the synthetic template), never clipping real arteries.
+ */
+function fitCraniumToGraph(graph: VascularGraph, isRealData: boolean, isMra: boolean): CraniumGhostOptions {
+  const c = DEFAULT_CRANIUM.center;
+  let rx = DEFAULT_CRANIUM.radii.x;
+  let ry = DEFAULT_CRANIUM.radii.y;
+  let rz = DEFAULT_CRANIUM.radii.z;
+  if (isRealData) {
+    for (const id of graph.orderedNodeIds) {
+      const p = graph.nodes[id]?.position;
+      if (!p || p.z < -40) continue; // intracranial nodes only (skip cervical access trunk)
+      rx = Math.max(rx, Math.abs(p.x - c.x) * 1.15 + 8);
+      ry = Math.max(ry, Math.abs(p.y - c.y) * 1.15 + 8);
+      rz = Math.max(rz, Math.abs(p.z - c.z) * 1.15 + 8);
+    }
+  }
+  return {
+    center: c,
+    radii: { x: Math.min(rx, 130), y: Math.min(ry, 150), z: Math.min(rz, 130) },
+    opacityScale: isRealData ? (isMra ? 0.5 : 0.75) : 1,
+  };
+}
+
+/**
+ * Build translucent anatomical cranial ghost silhouette (cranium vault + face contour + subtle reference rings)
+ * aligned to exact DICOM LPS millimeters.
+ */
+function buildCraniumGhostGroup(opts: CraniumGhostOptions = DEFAULT_CRANIUM): THREE.Group {
+  const group = new THREE.Group();
+  const { center, radii, opacityScale } = opts;
+  // LPS -> Three: (x, z, -y)
+  const tcx = center.x;
+  const tcy = center.z;
+  const tcz = -center.y;
+
+  const shellMat = new THREE.MeshPhongMaterial({
+    color: 0x64748b,
+    emissive: 0x0f172a,
+    transparent: true,
+    opacity: 0.075 * opacityScale,
+    depthWrite: false,
+    side: THREE.FrontSide,
+    shininess: 35,
+  });
+
+  // Cranial vault ellipsoid (Three axes: x = L-R, y = S-I, z = A-P)
+  const vaultGeo = new THREE.SphereGeometry(1, 28, 20);
+  vaultGeo.scale(radii.x, radii.z, radii.y);
+  const vaultMesh = new THREE.Mesh(vaultGeo, shellMat);
+  vaultMesh.position.set(tcx, tcy, tcz);
+  group.add(vaultMesh);
+
+  // Subtle wireframe axial/sagittal neuro-navigation rings around cranium
+  const ringMat = new THREE.LineBasicMaterial({
+    color: 0x5299d3,
+    transparent: true,
+    opacity: 0.14 * opacityScale,
+  });
+
+  // Axial equator ring slightly below vault center
+  const axialPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    axialPts.push(
+      new THREE.Vector3(tcx + Math.cos(a) * radii.x, tcy - 8, tcz + Math.sin(a) * radii.y)
+    );
+  }
+  group.add(
+    new THREE.Line(new THREE.BufferGeometry().setFromPoints(axialPts), ringMat)
+  );
+
+  // Mid-sagittal cranial profile arc
+  const sagPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    sagPts.push(
+      new THREE.Vector3(tcx, tcy + Math.sin(a) * radii.z, tcz + Math.cos(a) * radii.y)
+    );
+  }
+  group.add(
+    new THREE.Line(new THREE.BufferGeometry().setFromPoints(sagPts), ringMat)
+  );
+
+  // Subtle anterior nose indicator chevron just in front of the vault
+  const noseZ = tcz + radii.y;
+  const noseY = tcy - 34;
+  const nosePts = [
+    new THREE.Vector3(tcx - 8, noseY + 6, noseZ),
+    new THREE.Vector3(tcx, noseY, noseZ + 12),
+    new THREE.Vector3(tcx + 8, noseY + 6, noseZ),
+  ];
+  const noseMat = new THREE.LineBasicMaterial({
+    color: 0x5299d3,
+    transparent: true,
+    opacity: 0.28 * opacityScale,
+  });
+  group.add(
+    new THREE.Line(new THREE.BufferGeometry().setFromPoints(nosePts), noseMat)
+  );
+
+  // Subtle neck / upper-spine ghost cylinder down toward aortic arch
+  const neckGeo = new THREE.CylinderGeometry(42, 54, 140, 20, 1, true);
+  const neckMat = new THREE.MeshBasicMaterial({
+    color: 0x475569,
+    transparent: true,
+    opacity: 0.045 * opacityScale,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const neckMesh = new THREE.Mesh(neckGeo, neckMat);
+  neckMesh.position.set(tcx, tcy - radii.z - 56, tcz - 2);
+  group.add(neckMesh);
+
+  return group;
+}
+
+/**
+ * Build a visual 3D C-Arm X-ray beam frustum indicator (focal spot cone -> detector rectangle)
+ * scaled into the 3D scene around the head so operators see exact 3D-to-2D projection mapping.
+ */
+function buildCArmFrustumGroup(colorHex: number): {
+  group: THREE.Group;
+  updateFromAngles: (angles: CArmAngles) => void;
+} {
+  const group = new THREE.Group();
+
+  const lineMat = new THREE.LineBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.52,
+  });
+  const beamCenterMat = new THREE.LineDashedMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.45,
+    dashSize: 6,
+    gapSize: 5,
+  });
+  const plateMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.1,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const sourceMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.85,
+  });
+
+  // Wireframe pyramid edges (8 segments = 16 vertices)
+  const frustumGeo = new THREE.BufferGeometry();
+  frustumGeo.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(new Float32Array(16 * 3), 3)
+  );
+  const frustumLines = new THREE.LineSegments(frustumGeo, lineMat);
+  group.add(frustumLines);
+
+  // Central X-ray beam axis
+  const axisGeo = new THREE.BufferGeometry();
+  axisGeo.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(new Float32Array(6), 3)
+  );
+  const axisLine = new THREE.Line(axisGeo, beamCenterMat);
+  group.add(axisLine);
+
+  // Flat-panel detector plate quad
+  const plateGeo = new THREE.BufferGeometry();
+  plateGeo.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(new Float32Array(12), 3)
+  );
+  plateGeo.setIndex([0, 1, 2, 0, 2, 3]);
+  const plateMesh = new THREE.Mesh(plateGeo, plateMat);
+  group.add(plateMesh);
+
+  // X-ray tube focal spot marker
+  const sourceMesh = new THREE.Mesh(new THREE.OctahedronGeometry(4.5, 0), sourceMat);
+  group.add(sourceMesh);
+
+  const updateFromAngles = (angles: CArmAngles) => {
+    const cam = createCArmCamera(angles, 512, 512);
+    // Compact visual distances around the cranium (exact beam direction & FOV cone!)
+    const visSrcDist = 185;
+    const visDetDist = 148;
+    const halfDet = clamp((angles.fovCm * 10) * 0.48, 36, 118);
+
+    const iso = cam.isocenter;
+    const srcLPS: Vec3 = {
+      x: iso.x - cam.beamDir.x * visSrcDist,
+      y: iso.y - cam.beamDir.y * visSrcDist,
+      z: iso.z - cam.beamDir.z * visSrcDist,
+    };
+    const detLPS: Vec3 = {
+      x: iso.x + cam.beamDir.x * visDetDist,
+      y: iso.y + cam.beamDir.y * visDetDist,
+      z: iso.z + cam.beamDir.z * visDetDist,
+    };
+
+    const src = lpsToThree(srcLPS);
+    const det = lpsToThree(detLPS);
+    const u3 = lpsToThree(cam.u);
+    const v3 = lpsToThree(cam.v);
+
+    const c0 = det.clone().addScaledVector(u3, -halfDet).addScaledVector(v3, -halfDet);
+    const c1 = det.clone().addScaledVector(u3, halfDet).addScaledVector(v3, -halfDet);
+    const c2 = det.clone().addScaledVector(u3, halfDet).addScaledVector(v3, halfDet);
+    const c3 = det.clone().addScaledVector(u3, -halfDet).addScaledVector(v3, halfDet);
+
+    sourceMesh.position.copy(src);
+
+    // 4 rays from source to corners + 4 detector perimeter edges
+    const posAttr = frustumGeo.getAttribute('position') as THREE.BufferAttribute;
+    const pts = [src, c0, src, c1, src, c2, src, c3, c0, c1, c1, c2, c2, c3, c3, c0];
+    for (let i = 0; i < pts.length; i++) {
+      posAttr.setXYZ(i, pts[i].x, pts[i].y, pts[i].z);
+    }
+    posAttr.needsUpdate = true;
+
+    const axisAttr = axisGeo.getAttribute('position') as THREE.BufferAttribute;
+    axisAttr.setXYZ(0, src.x, src.y, src.z);
+    axisAttr.setXYZ(1, det.x, det.y, det.z);
+    axisAttr.needsUpdate = true;
+    axisLine.computeLineDistances();
+
+    const plateAttr = plateGeo.getAttribute('position') as THREE.BufferAttribute;
+    plateAttr.setXYZ(0, c0.x, c0.y, c0.z);
+    plateAttr.setXYZ(1, c1.x, c1.y, c1.z);
+    plateAttr.setXYZ(2, c2.x, c2.y, c2.z);
+    plateAttr.setXYZ(3, c3.x, c3.y, c3.z);
+    plateAttr.needsUpdate = true;
+  };
+
+  return { group, updateFromAngles };
+}
+
+/**
+ * Helper to create a smooth 3D tube geometry along a device's `curvePoints`.
+ */
+function buildDeviceTubeGeometry(
+  pts: Vec3[],
+  radiusMm: number,
+  radialSegments = 8
+): THREE.BufferGeometry | null {
+  if (pts.length < 2) return null;
+  const vecs: THREE.Vector3[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const v = lpsToThree(pts[i]);
+    if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > 0.04) {
+      vecs.push(v);
+    }
+  }
+  if (vecs.length < 2) return null;
+  const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.25);
+  const tubularSegs = clamp(vecs.length * 2, 12, 110);
+  return new THREE.TubeGeometry(curve, tubularSegs, radiusMm, radialSegments, false);
+}
+
+/**
+ * Build an open 35° obliquely beveled distal platinum cuff for the 6F SOFIA Plus aspiration catheter.
+ * Local +Y = catheter axis (distal tip direction), +X = bevel leading edge (rotated by torqueDeg).
+ */
+function buildBevelCuffGeometry(
+  radiusMm = 1.12,
+  lengthMm = 2.6,
+  bevelDeg = 35
+): THREE.BufferGeometry {
+  const segs = 20;
+  const tanB = Math.tan((bevelDeg * Math.PI) / 180);
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const x = ca * radiusMm;
+    const z = sa * radiusMm;
+    const yBase = -lengthMm * 0.55;
+    const yTop = lengthMm * 0.45 + ca * radiusMm * tanB;
+    positions.push(x, yBase, z, x, yTop, z);
+  }
+  for (let i = 0; i < segs; i++) {
+    const b0 = i * 2;
+    const t0 = b0 + 1;
+    const b1 = (i + 1) * 2;
+    const t1 = b1 + 1;
+    indices.push(b0, b1, t0, t0, b1, t1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const MAX_MICRO_CFD_WAKE = 512;
+
+const MICRO_CFD_VERT = `
+attribute float aSpeed;
+attribute float aAlpha;
+uniform float uPixelRatio;
+varying float vSpeed;
+varying float vAlpha;
+void main() {
+  vSpeed = aSpeed;
+  vAlpha = aAlpha;
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  float dist = max(20.0, -mv.z);
+  float basePx = mix(2.2, 4.2, clamp(aSpeed, 0.0, 1.0));
+  gl_PointSize = clamp(basePx * uPixelRatio * (190.0 / dist), 2.2, 4.6 * uPixelRatio);
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const MICRO_CFD_FRAG = `
+varying float vSpeed;
+varying float vAlpha;
+void main() {
+  vec2 d = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(d, d);
+  if (r2 > 1.0) discard;
+  float soft = exp(-2.9 * r2) * (1.0 - r2);
+  float s = clamp(vSpeed, 0.0, 1.0);
+  // Calm clinical ramp: ice-cyan (laminar) -> clinical turquoise (sink) -> luminous amber (peak suction/vortex)
+  vec3 cLow  = vec3(0.49, 0.83, 0.99);
+  vec3 cMid  = vec3(0.18, 0.84, 0.76);
+  vec3 cHigh = vec3(0.98, 0.75, 0.16);
+  vec3 col = s < 0.55
+    ? mix(cLow, cMid, s / 0.55)
+    : mix(cMid, cHigh, (s - 0.55) / 0.45);
+  gl_FragColor = vec4(col, soft * vAlpha * 0.88);
+}
+`;
+
+/**
+ * Build a true 3D helical diamond-cell Stentriever mesh geometry along the distal deployed span.
+ */
+function buildStentrieverMeshGeometry(
+  curvePoints: DeviceState['curvePoints'],
+  deployedFraction: number,
+  pushFluff = false
+): THREE.BufferGeometry | null {
+  if (curvePoints.length < 2 || deployedFraction <= 0.04) return null;
+  const deployedLenMm = 4 + deployedFraction * 20;
+  const fluffScale = pushFluff ? 1.18 : 1.0;
+
+  // Walk backward from tip collecting centerline points covering deployedLenMm
+  const slicePts: { pos: THREE.Vector3; rad: number }[] = [];
+  let accum = 0;
+  for (let i = curvePoints.length - 1; i >= 0; i--) {
+    const cp = curvePoints[i];
+    slicePts.push({
+      pos: lpsToThree(cp.position),
+      rad: Math.min(2.15, Math.max(1.1, cp.radiusMm * 0.92)) * deployedFraction * fluffScale,
+    });
+    if (i > 0) {
+      const prev = curvePoints[i - 1].position;
+      accum += Math.hypot(
+        cp.position.x - prev.x,
+        cp.position.y - prev.y,
+        cp.position.z - prev.z
+      );
+      if (accum >= deployedLenMm) break;
+    }
+  }
+  if (slicePts.length < 2) return null;
+  slicePts.reverse();
+
+  const curve = new THREE.CatmullRomCurve3(
+    slicePts.map((s) => s.pos),
+    false,
+    'centripetal',
+    0.2
+  );
+  const rings = 18;
+  const strands = 6;
+  const linePositions: number[] = [];
+
+  const framePts = curve.getPoints(rings);
+  const tangents: THREE.Vector3[] = [];
+  const uList: THREE.Vector3[] = [];
+  const vList: THREE.Vector3[] = [];
+
+  for (let i = 0; i <= rings; i++) {
+    const t = curve.getTangent(i / rings).normalize();
+    tangents.push(t);
+    const ref = Math.abs(t.y) < 0.88 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+    const u = new THREE.Vector3().crossVectors(t, ref).normalize();
+    const v = new THREE.Vector3().crossVectors(t, u).normalize();
+    uList.push(u);
+    vList.push(v);
+  }
+
+  const avgRad =
+    slicePts.reduce((acc, s) => acc + s.rad, 0) / Math.max(1, slicePts.length);
+
+  const ringPoint = (i: number, angle: number) => {
+    const frac = i / rings;
+    const taper =
+      frac < 0.16 ? frac / 0.16 : frac > 0.84 ? (1 - frac) / 0.16 : 1.0;
+    const r = avgRad * (0.25 + 0.75 * taper);
+    const p = framePts[i];
+    const u = uList[i];
+    const v = vList[i];
+    const ca = Math.cos(angle);
+    const sa = Math.sin(angle);
+    return new THREE.Vector3(
+      p.x + (u.x * ca + v.x * sa) * r,
+      p.y + (u.y * ca + v.y * sa) * r,
+      p.z + (u.z * ca + v.z * sa) * r
+    );
+  };
+
+  // Clockwise + counter-clockwise helical nitinol struts forming unmistakable diamond cells
+  for (let s = 0; s < strands; s++) {
+    const baseA = (s / strands) * Math.PI * 2;
+    for (let i = 0; i < rings; i++) {
+      const a0CW = baseA + i * 0.42;
+      const a1CW = baseA + (i + 1) * 0.42;
+      const p0 = ringPoint(i, a0CW);
+      const p1 = ringPoint(i + 1, a1CW);
+      linePositions.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
+
+      const a0CCW = baseA - i * 0.42;
+      const a1CCW = baseA - (i + 1) * 0.42;
+      const q0 = ringPoint(i, a0CCW);
+      const q1 = ringPoint(i + 1, a1CCW);
+      linePositions.push(q0.x, q0.y, q0.z, q1.x, q1.y, q1.z);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
+  return geo;
+}
+
+/**
+ * Recursively dispose all geometries & materials inside a Three.js Object3D hierarchy.
+ */
+function disposeObject3D(obj: THREE.Object3D): void {
+  obj.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.geometry) {
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((m) => m.dispose());
+      } else {
+        mesh.material.dispose();
+      }
+    }
+  });
+}
+
+// ============================================================================
+// Component
+// ============================================================================
+
+export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
+  clinicalCase,
+  simState,
+  clotNodeId,
+  clotLengthMm,
+  onSelectVesselNode,
+  showCArmRays = false,
+  highlightThresholdHu,
+  className = '',
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [hoveredInfo, setHoveredInfo] = useState<{
+    name: string;
+    diameterMm: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  // Synced refs for animation loop & pointer handlers without rebuilding WebGL context
+  const simRef = useRef(simState);
+  const clotNodeIdRef = useRef(clotNodeId);
+  const clotLengthRef = useRef(clotLengthMm);
+  const onSelectNodeRef = useRef(onSelectVesselNode);
+  const showRaysRef = useRef(showCArmRays);
+  const thresholdRef = useRef(highlightThresholdHu);
+
+  simRef.current = simState;
+  clotNodeIdRef.current = clotNodeId;
+  clotLengthRef.current = clotLengthMm;
+  onSelectNodeRef.current = onSelectVesselNode;
+  showRaysRef.current = showCArmRays;
+  thresholdRef.current = highlightThresholdHu;
+
+  // Spherical orbit camera state ref (accessible to reset button too)
+  const orbitRef = useRef({
+    theta: 0.24, // azimuth around Y
+    phi: 1.38, // polar angle from +Y
+    radius: 250,
+    target: new THREE.Vector3(0, 18, 0),
+    desiredTheta: 0.24,
+    desiredPhi: 1.38,
+    desiredRadius: 250,
+    desiredTarget: new THREE.Vector3(0, 18, 0),
+    defaultTheta: 0.24,
+    defaultPhi: 1.38,
+    defaultRadius: 250,
+    defaultTarget: new THREE.Vector3(0, 18, 0),
+    minRadius: 65,
+    maxRadius: 580,
+  });
+
+  const handleResetView = () => {
+    const o = orbitRef.current;
+    o.desiredTheta = o.defaultTheta;
+    o.desiredPhi = o.defaultPhi;
+    o.desiredRadius = o.defaultRadius;
+    o.desiredTarget.copy(o.defaultTarget);
+  };
+
+  const handleQuickView = (view: 'ap' | 'lat' | 'top') => {
+    const o = orbitRef.current;
+    o.desiredTarget.copy(o.defaultTarget);
+    o.desiredRadius = o.defaultRadius;
+    if (view === 'ap') {
+      o.desiredTheta = 0;
+      o.desiredPhi = Math.PI * 0.5;
+    } else if (view === 'lat') {
+      o.desiredTheta = Math.PI * 0.5;
+      o.desiredPhi = Math.PI * 0.5;
+    } else {
+      o.desiredTheta = 0;
+      o.desiredPhi = 0.2;
+    }
+  };
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const graph = clinicalCase.graph;
+
+    // -------------------------------------------------------------------------
+    // 1. WebGLRenderer, Scene, Lights & Camera
+    // -------------------------------------------------------------------------
+    const width = Math.max(160, container.clientWidth);
+    const height = Math.max(160, container.clientHeight);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setSize(width, height);
+    renderer.setClearColor(0x090c10, 1);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.28;
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x090c10, 0.00085);
+
+    const camera = new THREE.PerspectiveCamera(40, width / height, 2, 2200);
+
+    // Bright clinical 3-point lighting so arterial tree & metallic stent pop cleanly against obsidian
+    scene.add(new THREE.AmbientLight(0xb8cde4, 1.08));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
+    keyLight.position.set(160, 220, 260);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x5299d3, 0.95);
+    rimLight.position.set(-220, 110, -180);
+    scene.add(rimLight);
+
+    const fillLight = new THREE.DirectionalLight(0xc7a2aa, 0.62);
+    fillLight.position.set(0, -160, 160);
+    scene.add(fillLight);
+
+    // -------------------------------------------------------------------------
+    // 2. Auto-Frame Camera to the Vascular Graph Bounds (real CoW or arch-to-cortex)
+    // -------------------------------------------------------------------------
+    // Recompute bounds from the nodes themselves (robust for imported / real graphs)
+    let bMinX = Infinity, bMinY = Infinity, bMinZ = Infinity;
+    let bMaxX = -Infinity, bMaxY = -Infinity, bMaxZ = -Infinity;
+    for (const id of graph.orderedNodeIds) {
+      const n = graph.nodes[id];
+      if (!n) continue;
+      const p = n.position;
+      const r = n.radius;
+      if (p.x - r < bMinX) bMinX = p.x - r;
+      if (p.y - r < bMinY) bMinY = p.y - r;
+      if (p.z - r < bMinZ) bMinZ = p.z - r;
+      if (p.x + r > bMaxX) bMaxX = p.x + r;
+      if (p.y + r > bMaxY) bMaxY = p.y + r;
+      if (p.z + r > bMaxZ) bMaxZ = p.z + r;
+    }
+    if (!Number.isFinite(bMinX)) {
+      bMinX = graph.boundsMin.x; bMinY = graph.boundsMin.y; bMinZ = graph.boundsMin.z;
+      bMaxX = graph.boundsMax.x; bMaxY = graph.boundsMax.y; bMaxZ = graph.boundsMax.z;
+    }
+    const lpsCenter: Vec3 = {
+      x: (bMinX + bMaxX) * 0.5,
+      y: (bMinY + bMaxY) * 0.5,
+      z: (bMinZ + bMaxZ) * 0.5,
+    };
+    const center = lpsToThree(lpsCenter);
+    // Three-space half extents: width = L-R (x), height = S-I (z), depth = A-P (y)
+    const halfW = Math.max(20, (bMaxX - bMinX) * 0.5);
+    const halfH = Math.max(20, (bMaxZ - bMinZ) * 0.5);
+    const halfD = Math.max(20, (bMaxY - bMinY) * 0.5);
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+    const aspect = Math.max(0.3, width / height);
+    const fitDist =
+      Math.max(halfH / tanHalfFov, halfW / (tanHalfFov * aspect)) * 1.12 + halfD;
+    // Frame closer in Case Prep (!simState) so cerebral vasculature + aortic arch command the viewport
+    const casePrepZoom = simRef.current ? 1.0 : 0.78;
+    const defaultRad = clamp(fitDist * casePrepZoom, 72, 900);
+
+    const orb = orbitRef.current;
+    orb.defaultTarget.copy(center);
+    orb.defaultRadius = defaultRad;
+    orb.defaultTheta = 0.22;
+    orb.defaultPhi = 1.36;
+    orb.minRadius = Math.min(65, defaultRad * 0.3);
+    orb.maxRadius = Math.max(580, defaultRad * 2.2);
+    // Snap camera immediately on case/graph change so frame 1 is always perfectly centered
+    orb.target.copy(center);
+    orb.radius = defaultRad;
+    orb.theta = orb.defaultTheta;
+    orb.phi = orb.defaultPhi;
+    orb.desiredTarget.copy(center);
+    orb.desiredRadius = defaultRad;
+    orb.desiredTheta = orb.defaultTheta;
+    orb.desiredPhi = orb.defaultPhi;
+
+    // -------------------------------------------------------------------------
+    // 3. Translucent Anatomical Cranium Ghost (fitted around real-scan anatomy)
+    // -------------------------------------------------------------------------
+    const isRealCase = Boolean(clinicalCase.isRealData || clinicalCase.volume?.isRealScan);
+    const craniumGroup = buildCraniumGhostGroup(
+      fitCraniumToGraph(graph, isRealCase, clinicalCase.volume?.modality === 'TOF-MRA')
+    );
+    scene.add(craniumGroup);
+
+    // -------------------------------------------------------------------------
+    // 4. Smooth Tubular 3D Vascular Tree (Vertex-Colored for Live Perfusion)
+    // -------------------------------------------------------------------------
+    const treeBuild = buildVascularTreeGeometry(graph);
+    const hasSim = Boolean(simRef.current);
+
+    const vesselMaterial = new THREE.MeshPhongMaterial({
+      vertexColors: true,
+      emissive: new THREE.Color(0x1f0a14),
+      emissiveIntensity: hasSim ? 0.35 : 0.65,
+      shininess: 96,
+      specular: new THREE.Color(0xbbe6f8),
+      transparent: true,
+      opacity: hasSim ? 0.5 : 0.92,
+      depthWrite: !hasSim,
+      side: THREE.FrontSide,
+    });
+    const vesselMesh = new THREE.Mesh(treeBuild.geometry, vesselMaterial);
+    vesselMesh.renderOrder = 2;
+    // Live deformation moves vertices every frame; skip stale bounding-sphere culling
+    vesselMesh.frustumCulled = false;
+    scene.add(vesselMesh);
+
+    // Subtle glowing vascular centerline inside the translucent lumen
+    const centerLinePos: number[] = [];
+    for (let i = 0; i < treeBuild.edgeList.length; i++) {
+      const e = treeBuild.edgeList[i];
+      centerLinePos.push(e.a.x, e.a.y, e.a.z, e.b.x, e.b.y, e.b.z);
+    }
+    const centerLineGeo = new THREE.BufferGeometry();
+    centerLineGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(centerLinePos, 3)
+    );
+    const centerLineMat = new THREE.LineBasicMaterial({
+      color: 0x5299d3,
+      transparent: true,
+      opacity: 0.16,
+    });
+    const centerLines = new THREE.LineSegments(centerLineGeo, centerLineMat);
+    centerLines.frustumCulled = false;
+    scene.add(centerLines);
+    (centerLineGeo.getAttribute('position') as THREE.BufferAttribute).setUsage(
+      THREE.DynamicDrawUsage
+    );
+
+    const updateCenterLines = () => {
+      const attr = centerLineGeo.getAttribute('position') as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      const edges = treeBuild.edgeList;
+      for (let i = 0, k = 0; i < edges.length; i++, k += 6) {
+        const e = edges[i];
+        arr[k] = e.a.x;
+        arr[k + 1] = e.a.y;
+        arr[k + 2] = e.a.z;
+        arr[k + 3] = e.b.x;
+        arr[k + 4] = e.b.y;
+        arr[k + 5] = e.b.z;
+      }
+      attr.needsUpdate = true;
+    };
+
+    // Instanced invisible picker spheres for accurate node raycasting in Case Studio
+    const nodeIds = graph.orderedNodeIds;
+    const pickerGeo = new THREE.SphereGeometry(1, 8, 6);
+    const pickerMat = new THREE.MeshBasicMaterial({
+      visible: false,
+    });
+    const pickerMesh = new THREE.InstancedMesh(pickerGeo, pickerMat, nodeIds.length);
+    const tmpMat4 = new THREE.Matrix4();
+    const tmpPos = new THREE.Vector3();
+    const tmpScale = new THREE.Vector3();
+    const tmpQuat = new THREE.Quaternion();
+    const pickerRadius = new Float32Array(nodeIds.length);
+    for (let i = 0; i < nodeIds.length; i++) {
+      const node = graph.nodes[nodeIds[i]];
+      if (!node) continue;
+      lpsToThree(node.position, tmpPos);
+      const r = Math.max(3.2, node.radius * 1.9);
+      pickerRadius[i] = r;
+      tmpScale.set(r, r, r);
+      tmpMat4.compose(tmpPos, tmpQuat, tmpScale);
+      pickerMesh.setMatrixAt(i, tmpMat4);
+    }
+    pickerMesh.instanceMatrix.needsUpdate = true;
+    scene.add(pickerMesh);
+
+    /** Re-seat invisible picker spheres on the current (possibly deformed) node positions */
+    const updatePickerFrom = (src: Float32Array) => {
+      for (let i = 0; i < nodeIds.length; i++) {
+        if (pickerRadius[i] <= 0) continue;
+        const r = pickerRadius[i];
+        tmpMat4.makeScale(r, r, r);
+        tmpMat4.setPosition(src[i * 3], src[i * 3 + 2], -src[i * 3 + 1]);
+        pickerMesh.setMatrixAt(i, tmpMat4);
+      }
+      pickerMesh.instanceMatrix.needsUpdate = true;
+      pickerMesh.computeBoundingSphere();
+    };
+
+    // -------------------------------------------------------------------------
+    // 4b. Live Deformable Artery State (v2 XPBD / Cosserat coupling)
+    // -------------------------------------------------------------------------
+    const nodeCount = nodeIds.length;
+    /** Non-null while the tree is rendered from simState.deformation positions */
+    let activeDeformSrc: Float32Array | null = null;
+    let lastDeformSig = NaN;
+    let deformEpoch = 0; // increments on every applied deformation
+    let deformSlowEpoch = 0; // throttled epoch (~12 Hz) for clot/emboli/picker rebuilds
+    let lastDeformSlowMs = 0;
+    let lastPickerEpoch = 0;
+    const deformSampleStride = Math.max(1, Math.floor(nodeCount / 48));
+    const spasmRadiusMul = new Float32Array(Math.max(1, nodeCount)).fill(1);
+    let lastSpasmGeoKey = '';
+    const colorSpasmAmber = new THREE.Color(0xd99b26);
+
+    // v8: Soft pulsing crimson 3D SAH extravasation cloud at perforation site
+    const sahCloudGroup = new THREE.Group();
+    sahCloudGroup.visible = false;
+    const sahCoreMat = new THREE.MeshPhongMaterial({
+      color: 0xdc2626,
+      emissive: 0x991b1b,
+      emissiveIntensity: 0.65,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+      shininess: 30,
+    });
+    const sahHaloMat = new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    const sahUnitSphereGeo = new THREE.SphereGeometry(1, 16, 12);
+    const sahCoreMesh = new THREE.Mesh(sahUnitSphereGeo, sahCoreMat);
+    sahCoreMesh.scale.setScalar(0.66);
+    sahCoreMesh.renderOrder = 8;
+    sahCloudGroup.add(sahCoreMesh);
+    const sahLobeOffsets: Array<[number, number, number, number]> = [
+      [0.42, 0.22, 0.18, 0.58],
+      [-0.38, 0.26, -0.22, 0.54],
+      [0.16, -0.34, 0.32, 0.52],
+      [-0.28, -0.24, 0.28, 0.48],
+    ];
+    for (const [ox, oy, oz, sc] of sahLobeOffsets) {
+      const puff = new THREE.Mesh(sahUnitSphereGeo, sahHaloMat);
+      puff.position.set(ox, oy, oz);
+      puff.scale.setScalar(sc);
+      puff.renderOrder = 8;
+      sahCloudGroup.add(puff);
+    }
+    scene.add(sahCloudGroup);
+
+    /** Current Three-space position of a node (deformed when live deformation is active) */
+    const nodeThreePos = (nid: string, target: THREE.Vector3): THREE.Vector3 | null => {
+      const idx = treeBuild.nodeIndex.get(nid);
+      if (activeDeformSrc && idx !== undefined) {
+        const k = idx * 3;
+        return target.set(activeDeformSrc[k], activeDeformSrc[k + 2], -activeDeformSrc[k + 1]);
+      }
+      const n = graph.nodes[nid];
+      return n ? lpsToThree(n.position, target) : null;
+    };
+    /** Current LPS position of a node (deformed when live deformation is active) */
+    const nodeLps = (nid: string): Vec3 | undefined => {
+      const idx = treeBuild.nodeIndex.get(nid);
+      if (activeDeformSrc && idx !== undefined) {
+        const k = idx * 3;
+        return { x: activeDeformSrc[k], y: activeDeformSrc[k + 1], z: activeDeformSrc[k + 2] };
+      }
+      return graph.nodes[nid]?.position;
+    };
+
+    // Hover indicator ring for Case Studio node selection
+    const hoverRingGeo = new THREE.RingGeometry(2.8, 4.2, 24);
+    const hoverRingMat = new THREE.MeshBasicMaterial({
+      color: 0x5299d3,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+    });
+    const hoverRing = new THREE.Mesh(hoverRingGeo, hoverRingMat);
+    hoverRing.visible = false;
+    hoverRing.renderOrder = 20;
+    scene.add(hoverRing);
+
+    // -------------------------------------------------------------------------
+    // 5. Dynamic 3D Thrombus + Distal Emboli Group
+    // -------------------------------------------------------------------------
+    const clotGroup = new THREE.Group();
+    scene.add(clotGroup);
+
+    const clotMat = new THREE.MeshPhongMaterial({
+      color: 0x991b1b,
+      emissive: 0xef4444,
+      emissiveIntensity: 0.45,
+      shininess: 30,
+      transparent: true,
+      opacity: 0.96,
+    });
+    const clotMesh = new THREE.Mesh(new THREE.SphereGeometry(2.6, 16, 14), clotMat);
+    clotMesh.renderOrder = 6;
+    clotGroup.add(clotMesh);
+
+    // Outer pulsing target aura around clot
+    const clotHaloMat = new THREE.MeshBasicMaterial({
+      color: 0xf87171,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    const clotHalo = new THREE.Mesh(new THREE.SphereGeometry(4.6, 16, 12), clotHaloMat);
+    clotGroup.add(clotHalo);
+
+    const emboliGroup = new THREE.Group();
+    scene.add(emboliGroup);
+    const emboliMat = new THREE.MeshPhongMaterial({
+      color: 0xea580c,
+      emissive: 0xf97316,
+      emissiveIntensity: 0.55,
+    });
+    const emboliSphereGeo = new THREE.SphereGeometry(1.7, 10, 8);
+
+    // -------------------------------------------------------------------------
+    // 6. Live 3D Coaxial Devices Group (BGC + Balloon, Aspiration, Micro, Wire + J-Tip, Stentriever)
+    // -------------------------------------------------------------------------
+    const devicesGroup = new THREE.Group();
+    scene.add(devicesGroup);
+
+    const bgcMat = new THREE.MeshPhongMaterial({
+      color: 0x3b82f6,
+      emissive: 0x1d4ed8,
+      emissiveIntensity: 0.25,
+      shininess: 80,
+    });
+    const bgcMesh = new THREE.Mesh(new THREE.BufferGeometry(), bgcMat);
+    bgcMesh.renderOrder = 5;
+    devicesGroup.add(bgcMesh);
+
+    const bgcBalloonMat = new THREE.MeshPhongMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.35,
+      transparent: true,
+      opacity: 0.55,
+      shininess: 110,
+    });
+    const bgcBalloonMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(4.2, 20, 16),
+      bgcBalloonMat
+    );
+    bgcBalloonMesh.visible = false;
+    bgcBalloonMesh.renderOrder = 7;
+    devicesGroup.add(bgcBalloonMesh);
+
+    const aspMat = new THREE.MeshPhongMaterial({
+      color: 0x10b981,
+      emissive: 0x047857,
+      emissiveIntensity: 0.3,
+      shininess: 85,
+    });
+    const aspMesh = new THREE.Mesh(new THREE.BufferGeometry(), aspMat);
+    aspMesh.renderOrder = 5;
+    devicesGroup.add(aspMesh);
+
+    const aspSuctionRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.6, 0.35, 8, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    aspSuctionRing.visible = false;
+    devicesGroup.add(aspSuctionRing);
+
+    // 35° angled distal bevel cuff on 6F SOFIA Plus (rotates visibly with aspiration.torqueDeg)
+    const aspBevelMat = new THREE.MeshPhongMaterial({
+      color: 0xdbeafe,
+      emissive: 0x34d399,
+      emissiveIntensity: 0.42,
+      shininess: 130,
+      side: THREE.DoubleSide,
+    });
+    const aspBevelMesh = new THREE.Mesh(buildBevelCuffGeometry(1.12, 2.6, 35), aspBevelMat);
+    aspBevelMesh.visible = false;
+    aspBevelMesh.renderOrder = 6;
+    devicesGroup.add(aspBevelMesh);
+    const bevelBasisMat = new THREE.Matrix4();
+    const bevelAxisX = new THREE.Vector3();
+    const bevelAxisY = new THREE.Vector3();
+    const bevelAxisZ = new THREE.Vector3();
+
+    const mcMat = new THREE.MeshPhongMaterial({
+      color: 0x22d3ee,
+      emissive: 0x0891b2,
+      emissiveIntensity: 0.38,
+      shininess: 90,
+    });
+    const mcMesh = new THREE.Mesh(new THREE.BufferGeometry(), mcMat);
+    mcMesh.renderOrder = 6;
+    devicesGroup.add(mcMesh);
+
+    const wireMat = new THREE.MeshPhongMaterial({
+      color: 0xfacc15,
+      emissive: 0xca8a04,
+      emissiveIntensity: 0.55,
+      shininess: 120,
+    });
+    const wireMesh = new THREE.Mesh(new THREE.BufferGeometry(), wireMat);
+    wireMesh.renderOrder = 7;
+    devicesGroup.add(wireMesh);
+
+    const wireJTipMesh = new THREE.Mesh(new THREE.BufferGeometry(), wireMat);
+    wireJTipMesh.renderOrder = 8;
+    devicesGroup.add(wireJTipMesh);
+
+    const stentLineMat = new THREE.LineBasicMaterial({
+      color: 0xf8fafc,
+      transparent: true,
+      opacity: 0.94,
+    });
+    const stentMesh = new THREE.LineSegments(new THREE.BufferGeometry(), stentLineMat);
+    stentMesh.visible = false;
+    stentMesh.renderOrder = 9;
+    devicesGroup.add(stentMesh);
+
+    // -------------------------------------------------------------------------
+    // 7. Animated Blood-Flow / Contrast Particles Along Perfused Arteries
+    // -------------------------------------------------------------------------
+    const PARTICLE_COUNT = Math.min(200, Math.max(60, treeBuild.edgeList.length * 2));
+    const particlePositions = new Float32Array(PARTICLE_COUNT * 3);
+    const particleColors = new Float32Array(PARTICLE_COUNT * 3);
+    const particleState = Array.from({ length: PARTICLE_COUNT }, (_, idx) => ({
+      edgeIdx: idx % Math.max(1, treeBuild.edgeList.length),
+      t: (idx * 0.37) % 1,
+      speed: 0.55 + (idx % 7) * 0.08,
+    }));
+
+    const particleGeo = new THREE.BufferGeometry();
+    particleGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(particlePositions, 3)
+    );
+    particleGeo.setAttribute(
+      'color',
+      new THREE.BufferAttribute(particleColors, 3)
+    );
+    const particleMat = new THREE.PointsMaterial({
+      size: 2.8,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const flowParticles = new THREE.Points(particleGeo, particleMat);
+    flowParticles.renderOrder = 4;
+    scene.add(flowParticles);
+
+    // -------------------------------------------------------------------------
+    // 7b. v2 Live Lagrangian GPU Particle Stream (RBC / Iodine Contrast / Micro-Emboli)
+    // -------------------------------------------------------------------------
+    // Per-kind display colors (RGB), world-space sprite size (mm) and luminous core strength
+    const KIND_RGB = [
+      0.74, 0.25, 0.3, // 0 RBC — soft matte crimson
+      0.84, 0.92, 1.0, // 1 Contrast — crisp luminous white-blue
+      1.0, 0.5, 0.2, // 2 Embolus — glowing amber-red
+    ];
+    const KIND_SIZE = [1.35, 1.6, 3.1];
+    const KIND_GLOW = [0.0, 0.35, 0.45];
+
+    let liveCapacity = 0;
+    const liveGeo = new THREE.BufferGeometry();
+    const liveMat = new THREE.ShaderMaterial({
+      uniforms: { uScale: { value: 400 } },
+      vertexShader: PARTICLE_VERT,
+      fragmentShader: PARTICLE_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    const liveParticles = new THREE.Points(liveGeo, liveMat);
+    liveParticles.frustumCulled = false;
+    liveParticles.renderOrder = 4;
+    liveParticles.visible = false;
+    scene.add(liveParticles);
+
+    // -------------------------------------------------------------------------
+    // 7c. Tier 4 (#16): GPU 3D Clot-Face Micro-CFD Wake Shader (zero per-frame alloc)
+    // -------------------------------------------------------------------------
+    const wakePosArr = new Float32Array(MAX_MICRO_CFD_WAKE * 3);
+    const wakeSpeedArr = new Float32Array(MAX_MICRO_CFD_WAKE);
+    const wakeAlphaArr = new Float32Array(MAX_MICRO_CFD_WAKE);
+    const wakePosAttr = new THREE.BufferAttribute(wakePosArr, 3);
+    const wakeSpeedAttr = new THREE.BufferAttribute(wakeSpeedArr, 1);
+    const wakeAlphaAttr = new THREE.BufferAttribute(wakeAlphaArr, 1);
+    wakePosAttr.setUsage(THREE.DynamicDrawUsage);
+    wakeSpeedAttr.setUsage(THREE.DynamicDrawUsage);
+    wakeAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    const microCfdGeo = new THREE.BufferGeometry();
+    microCfdGeo.setAttribute('position', wakePosAttr);
+    microCfdGeo.setAttribute('aSpeed', wakeSpeedAttr);
+    microCfdGeo.setAttribute('aAlpha', wakeAlphaAttr);
+    microCfdGeo.setDrawRange(0, 0);
+    const microCfdMat = new THREE.ShaderMaterial({
+      uniforms: { uPixelRatio: { value: renderer.getPixelRatio() } },
+      vertexShader: MICRO_CFD_VERT,
+      fragmentShader: MICRO_CFD_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const microCfdPoints = new THREE.Points(microCfdGeo, microCfdMat);
+    microCfdPoints.frustumCulled = false;
+    microCfdPoints.renderOrder = 10;
+    microCfdPoints.visible = false;
+    scene.add(microCfdPoints);
+
+    const ensureLiveCapacity = (needed: number) => {
+      if (needed <= liveCapacity) return;
+      let cap = Math.max(1024, liveCapacity);
+      while (cap < needed) cap *= 2;
+      liveCapacity = cap;
+      const pos = new THREE.BufferAttribute(new Float32Array(cap * 3), 3);
+      const col = new THREE.BufferAttribute(new Float32Array(cap * 4), 4);
+      const size = new THREE.BufferAttribute(new Float32Array(cap), 1);
+      const glow = new THREE.BufferAttribute(new Float32Array(cap), 1);
+      pos.setUsage(THREE.DynamicDrawUsage);
+      col.setUsage(THREE.DynamicDrawUsage);
+      size.setUsage(THREE.DynamicDrawUsage);
+      glow.setUsage(THREE.DynamicDrawUsage);
+      // Release the old GPU buffers before attaching larger ones
+      liveGeo.dispose();
+      liveGeo.setAttribute('position', pos);
+      liveGeo.setAttribute('aColor', col);
+      liveGeo.setAttribute('aSize', size);
+      liveGeo.setAttribute('aGlow', glow);
+    };
+
+    const updateParticleScale = (h: number) => {
+      const pr = renderer.getPixelRatio();
+      liveMat.uniforms.uScale.value =
+        (h * pr) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
+    };
+    updateParticleScale(height);
+
+    /** Copy simState.particles into the preallocated GPU buffers; returns true when drawn */
+    const updateLiveParticles = (sim: SimulationState | undefined): boolean => {
+      const buf = sim?.particles;
+      if (!buf || !buf.data || !(buf.count > 0)) return false;
+      const count = Math.min(Math.floor(buf.count), Math.floor(buf.data.length / 6));
+      if (count <= 0) return false;
+      ensureLiveCapacity(count);
+      const pos = (liveGeo.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
+      const col = (liveGeo.getAttribute('aColor') as THREE.BufferAttribute).array as Float32Array;
+      const size = (liveGeo.getAttribute('aSize') as THREE.BufferAttribute).array as Float32Array;
+      const glow = (liveGeo.getAttribute('aGlow') as THREE.BufferAttribute).array as Float32Array;
+      const d = buf.data;
+      for (let i = 0, s = 0; i < count; i++, s += 6) {
+        // LPS -> Three: (x, z, -y)
+        pos[i * 3] = d[s];
+        pos[i * 3 + 1] = d[s + 2];
+        pos[i * 3 + 2] = -d[s + 1];
+        const kRaw = d[s + 3];
+        const kind = kRaw >= 1.5 ? 2 : kRaw >= 0.5 ? 1 : 0;
+        const a = d[s + 4];
+        col[i * 4] = KIND_RGB[kind * 3];
+        col[i * 4 + 1] = KIND_RGB[kind * 3 + 1];
+        col[i * 4 + 2] = KIND_RGB[kind * 3 + 2];
+        col[i * 4 + 3] = a > 0 ? (a < 1 ? a : 1) : 0;
+        size[i] = KIND_SIZE[kind];
+        glow[i] = KIND_GLOW[kind];
+      }
+      const names = ['position', 'aColor', 'aSize', 'aGlow'];
+      for (let n = 0; n < names.length; n++) {
+        const attr = liveGeo.getAttribute(names[n]) as THREE.BufferAttribute;
+        attr.needsUpdate = true;
+      }
+      liveGeo.setDrawRange(0, count);
+      return true;
+    };
+
+    // -------------------------------------------------------------------------
+    // 7c. Dural Venous Sinuses (translucent, fade in during the venous DSA phase)
+    // -------------------------------------------------------------------------
+    const sinusMat = new THREE.MeshPhongMaterial({
+      color: 0x6f7fbf,
+      emissive: 0x1b1f3a,
+      emissiveIntensity: 0.6,
+      shininess: 24,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const sinusGroup = buildVenousSinusGroup(graph, sinusMat);
+    sinusGroup.visible = false;
+    scene.add(sinusGroup);
+    const hasSinuses = sinusGroup.children.length > 0;
+    let sinusOpacity = 0;
+
+    // -------------------------------------------------------------------------
+    // 8. Plane A & Plane B C-Arm X-Ray Frustum Indicators
+    // -------------------------------------------------------------------------
+    const frustumA = buildCArmFrustumGroup(0x5299d3); // Steel-blue Plane A
+    const frustumB = buildCArmFrustumGroup(0x2d936c); // Clinical green Plane B
+    frustumA.group.visible = false;
+    frustumB.group.visible = false;
+    scene.add(frustumA.group);
+    scene.add(frustumB.group);
+
+    // -------------------------------------------------------------------------
+    // 9. Pointer Controls (Orbit / Pan / Zoom) + Raycast Node Picking
+    // -------------------------------------------------------------------------
+    const raycaster = new THREE.Raycaster();
+    const pointerNDC = new THREE.Vector2();
+    let dragMode: 'none' | 'orbit' | 'pan' = 'none';
+    let downX = 0;
+    let downY = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let movedPx = 0;
+
+    const dom = renderer.domElement;
+
+    const onPointerDown = (e: PointerEvent) => {
+      dom.setPointerCapture(e.pointerId);
+      downX = e.clientX;
+      downY = e.clientY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      movedPx = 0;
+      dragMode = e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const rect = dom.getBoundingClientRect();
+
+      if (dragMode !== 'none') {
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        movedPx += Math.hypot(dx, dy);
+
+        const o = orbitRef.current;
+        if (dragMode === 'orbit') {
+          o.desiredTheta -= dx * 0.0085;
+          o.desiredPhi = clamp(o.desiredPhi - dy * 0.0085, 0.14, Math.PI - 0.14);
+        } else {
+          const panScale = o.radius * 0.0014;
+          const right = new THREE.Vector3();
+          const up = new THREE.Vector3();
+          camera.matrix.extractBasis(right, up, new THREE.Vector3());
+          o.desiredTarget.addScaledVector(right, -dx * panScale);
+          o.desiredTarget.addScaledVector(up, dy * panScale);
+        }
+        return;
+      }
+
+      // Hover raycasting only when node selection callback is enabled
+      if (!onSelectNodeRef.current) {
+        hoverRing.visible = false;
+        return;
+      }
+
+      pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNDC, camera);
+      const hits = raycaster.intersectObject(pickerMesh, false);
+      if (hits.length > 0 && hits[0].instanceId !== undefined) {
+        const nid = nodeIds[hits[0].instanceId];
+        const node = graph.nodes[nid];
+        if (node && nodeThreePos(nid, hoverRing.position)) {
+          hoverRing.lookAt(camera.position);
+          hoverRing.visible = true;
+          setHoveredInfo({
+            name: node.segmentName,
+            diameterMm: +(node.radius * 2).toFixed(1),
+            x: e.clientX - rect.left,
+            y: e.clientY - rect.top,
+          });
+          dom.style.cursor = 'pointer';
+          return;
+        }
+      }
+      hoverRing.visible = false;
+      setHoveredInfo(null);
+      dom.style.cursor = 'grab';
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      const wasClick = movedPx < 5 && e.button === 0;
+      dragMode = 'none';
+      try {
+        dom.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      if (wasClick && onSelectNodeRef.current) {
+        const rect = dom.getBoundingClientRect();
+        pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNDC, camera);
+        const hits = raycaster.intersectObject(pickerMesh, false);
+        if (hits.length > 0 && hits[0].instanceId !== undefined) {
+          const nid = nodeIds[hits[0].instanceId];
+          if (nid && graph.nodes[nid]) {
+            onSelectNodeRef.current(nid);
+          }
+        }
+      }
+    };
+
+    const onPointerLeave = () => {
+      hoverRing.visible = false;
+      setHoveredInfo(null);
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const o = orbitRef.current;
+      const factor = e.deltaY > 0 ? 1.1 : 0.91;
+      o.desiredRadius = clamp(o.desiredRadius * factor, o.minRadius, o.maxRadius);
+    };
+
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+
+    dom.addEventListener('pointerdown', onPointerDown);
+    dom.addEventListener('pointermove', onPointerMove);
+    dom.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('pointerleave', onPointerLeave);
+    dom.addEventListener('wheel', onWheel, { passive: false });
+    dom.addEventListener('contextmenu', onContextMenu);
+
+    // ResizeObserver for crisp WebGL canvas resizing
+    const ro = new ResizeObserver(() => {
+      const w = Math.max(120, container.clientWidth);
+      const h = Math.max(120, container.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      updateParticleScale(h);
+    });
+    ro.observe(container);
+
+    // -------------------------------------------------------------------------
+    // 10. Dirty-Checked Dynamic Device & Clot Update Loop (60 FPS)
+    // -------------------------------------------------------------------------
+    let lastBgcHash = '';
+    let lastAspHash = '';
+    let lastMcHash = '';
+    let lastWireHash = '';
+    let lastStentHash = '';
+    let lastClotHash = '';
+    let lastEmboliHash = '';
+    let lastColorHash = '';
+    let lastColorUpdateMs = 0;
+    let cachedPreviewClotId = '';
+    let cachedPreviewDownstream: Set<string> = new Set();
+    let lastTime = performance.now();
+    let rafId = 0;
+
+    // Sample stride for fast contrast-change signature across the vascular tree
+    const sampleNodeIds: string[] = [];
+    const sampleStep = Math.max(1, Math.floor(graph.orderedNodeIds.length / 24));
+    for (let i = 0; i < graph.orderedNodeIds.length; i += sampleStep) {
+      sampleNodeIds.push(graph.orderedNodeIds[i]);
+    }
+
+    const tmpColor = new THREE.Color();
+    const colorPerfused = new THREE.Color(0xf43f5e);
+    const colorEca = new THREE.Color(0xa65c6b);
+    const colorHypo = new THREE.Color(0x4e8bc4);
+    const colorContrast = new THREE.Color(0xcfe2f5);
+    const colorThresholdGlow = new THREE.Color(0x5299d3);
+    // Wall-tension tint: amber (moderate traction) -> crimson (high strain), only above ~0.15
+    const colorStrainAmber = new THREE.Color(0xd99b26);
+    const colorStrainCrimson = new THREE.Color(0xc0283c);
+    const tmpStrainColor = new THREE.Color();
+    const STRAIN_ONSET = 0.15;
+    // Flattened per-node vertex ranges with their deformation-buffer index (no Map iteration per update)
+    const colorEntries: Array<{ nid: string; idx: number; isEca: boolean; ranges: Array<[number, number]> }> = [];
+    for (const [nid, ranges] of treeBuild.nodeVertexRanges.entries()) {
+      const terr = graph.nodes[nid]?.territory;
+      colorEntries.push({
+        nid,
+        idx: treeBuild.nodeIndex.get(nid) ?? -1,
+        isEca: terr === 'right_eca' || terr === 'left_eca',
+        ranges,
+      });
+    }
+
+    const swapGeometry = (
+      mesh: THREE.Mesh | THREE.LineSegments,
+      nextGeo: THREE.BufferGeometry | null
+    ) => {
+      if (mesh.geometry) mesh.geometry.dispose();
+      if (nextGeo) {
+        mesh.geometry = nextGeo;
+        mesh.visible = true;
+      } else {
+        mesh.geometry = new THREE.BufferGeometry();
+        mesh.visible = false;
+      }
+    };
+
+    const animate = (nowMs: number) => {
+      rafId = window.requestAnimationFrame(animate);
+      const dt = Math.min(0.05, (nowMs - lastTime) * 0.001);
+      lastTime = nowMs;
+
+      // Smooth damped orbit camera
+      const o = orbitRef.current;
+      const damp = 1 - Math.exp(-12 * dt);
+      o.theta += (o.desiredTheta - o.theta) * damp;
+      o.phi += (o.desiredPhi - o.phi) * damp;
+      o.radius += (o.desiredRadius - o.radius) * damp;
+      o.target.lerp(o.desiredTarget, damp);
+
+      camera.position.set(
+        o.target.x + o.radius * Math.sin(o.phi) * Math.sin(o.theta),
+        o.target.y + o.radius * Math.cos(o.phi),
+        o.target.z + o.radius * Math.sin(o.phi) * Math.cos(o.theta)
+      );
+      camera.lookAt(o.target);
+
+      const sim = simRef.current;
+
+      // Adjust vessel translucency & emissive depending on live sim vs Case Studio mode
+      const targetOpacity = sim ? 0.5 : 0.92;
+      const targetEmissive = sim ? 0.35 : 0.65;
+      if (Math.abs(vesselMaterial.opacity - targetOpacity) > 0.01) {
+        vesselMaterial.opacity = targetOpacity;
+        vesselMaterial.emissiveIntensity = targetEmissive;
+        vesselMaterial.depthWrite = !sim;
+        vesselMaterial.needsUpdate = true;
+      }
+
+      // -----------------------------------------------------------------------
+      // Live Deformable Arteries + Dynamic Vasospasm Constriction (allocation-free)
+      // -----------------------------------------------------------------------
+      const spasm = sim?.vasospasm;
+      const hasSpasm = Boolean(
+        spasm && spasm.active && spasm.severity > 0.02 && spasm.affectedNodeIds.length > 0
+      );
+      const spasmGeoKey = hasSpasm
+        ? `${Math.round(spasm!.severity * 100)}|${spasm!.affectedNodeIds.length}|${spasm!.affectedNodeIds[0] ?? ''}`
+        : '';
+      const spasmChanged = spasmGeoKey !== lastSpasmGeoKey;
+      if (spasmChanged) {
+        lastSpasmGeoKey = spasmGeoKey;
+        spasmRadiusMul.fill(1);
+        if (hasSpasm) {
+          const sev = clamp(spasm!.severity, 0, 0.92);
+          const coreMul = Math.max(0.24, 1 - sev * 0.72);
+          const nbrMul = Math.max(0.48, 1 - sev * 0.36);
+          for (let k = 0; k < spasm!.affectedNodeIds.length; k++) {
+            const nid = spasm!.affectedNodeIds[k];
+            const idx = treeBuild.nodeIndex.get(nid);
+            if (idx === undefined) continue;
+            spasmRadiusMul[idx] = coreMul;
+            const node = graph.nodes[nid];
+            if (node?.parentId) {
+              const pi = treeBuild.nodeIndex.get(node.parentId);
+              if (pi !== undefined && spasmRadiusMul[pi] > nbrMul) spasmRadiusMul[pi] = nbrMul;
+            }
+            if (node?.childrenIds) {
+              for (let c = 0; c < node.childrenIds.length; c++) {
+                const ci = treeBuild.nodeIndex.get(node.childrenIds[c]);
+                if (ci !== undefined && spasmRadiusMul[ci] > nbrMul) spasmRadiusMul[ci] = nbrMul;
+              }
+            }
+          }
+        }
+      }
+
+      const deform = sim?.deformation;
+      const deformValid = Boolean(
+        deform &&
+          deform.positions &&
+          deform.positions.length === nodeCount * 3 &&
+          nodeCount > 0
+      );
+      if (deform && deformValid) {
+        const dp = deform.positions;
+        const phase = Number.isFinite(deform.cardiacPhase) ? deform.cardiacPhase : 0;
+        let sig = phase * 7919.0 + (Number.isFinite(deform.maxShiftMm) ? deform.maxShiftMm : 0) * 131.0;
+        for (let i = 0; i < nodeCount; i += deformSampleStride) {
+          const k = i * 3;
+          sig += dp[k] * 1.13 + dp[k + 1] * 2.71 + dp[k + 2] * 3.37;
+        }
+        if (!Number.isFinite(sig)) sig = 0;
+        if (spasmChanged || activeDeformSrc !== dp || Math.abs(sig - lastDeformSig) > 1e-4) {
+          lastDeformSig = sig;
+          activeDeformSrc = dp;
+          const radiusScale = 1 + 0.045 * systolicPulse(phase);
+          applyTreeDeformation(treeBuild, dp, radiusScale, hasSpasm ? spasmRadiusMul : null);
+          updateCenterLines();
+          deformEpoch++;
+        }
+      } else if (activeDeformSrc || spasmChanged) {
+        // Deformation disappeared or vasospasm changed on static rest-pose graph
+        activeDeformSrc = null;
+        lastDeformSig = NaN;
+        applyTreeDeformation(treeBuild, treeBuild.restLps, 1, hasSpasm ? spasmRadiusMul : null);
+        updateCenterLines();
+        updatePickerFrom(treeBuild.restLps);
+        deformEpoch++;
+        deformSlowEpoch = deformEpoch;
+        lastPickerEpoch = deformSlowEpoch;
+      }
+      // Throttled (~12 Hz) epoch so clot/emboli/picker follow without per-frame rebuilds
+      if (deformEpoch !== deformSlowEpoch && nowMs - lastDeformSlowMs > 80) {
+        lastDeformSlowMs = nowMs;
+        deformSlowEpoch = deformEpoch;
+      }
+      if (activeDeformSrc && deformSlowEpoch !== lastPickerEpoch) {
+        lastPickerEpoch = deformSlowEpoch;
+        updatePickerFrom(activeDeformSrc);
+      }
+      const strainArr =
+        deformValid && deform?.wallStrain && deform.wallStrain.length === nodeCount
+          ? deform.wallStrain
+          : null;
+
+      // -----------------------------------------------------------------------
+      // Dirty-Checked Per-Vertex Perfusion, Contrast, Strain & Vasospasm Color Update
+      // -----------------------------------------------------------------------
+      const previewClotId = clotNodeIdRef.current ?? clinicalCase.initialClotNodeId;
+      const threshVal = thresholdRef.current;
+
+      if (!sim && previewClotId !== cachedPreviewClotId) {
+        cachedPreviewClotId = previewClotId;
+        cachedPreviewDownstream = collectDownstreamSet(graph, previewClotId);
+      }
+
+      let colorHash = '';
+      if (sim) {
+        let concSum = 0;
+        let flowSum = 0;
+        for (let i = 0; i < sampleNodeIds.length; i++) {
+          const id = sampleNodeIds[i];
+          concSum += sim.contrast.nodeConcentration[id] ?? 0;
+          flowSum += sim.contrast.nodeFlowFactor[id] ?? 1;
+        }
+        let strainSig = 0;
+        if (strainArr) {
+          for (let i = 0; i < nodeCount; i += deformSampleStride) {
+            const sv = strainArr[i];
+            if (sv > STRAIN_ONSET) strainSig += sv * (1 + (i % 5));
+          }
+        }
+        colorHash = `sim|${sim.thrombus.status}|${sim.coaxial.bgcBalloonInflated ? 1 : 0}|${Math.round(
+          sim.metrics.reperfusionPercent
+        )}|${sim.thrombus.distalEmboliNodeIds.length}|${Math.round(concSum * 20)}|${Math.round(
+          flowSum * 10
+        )}|${strainArr ? Math.round(strainSig * 40) : 'ns'}|${spasmGeoKey}`;
+      } else {
+        colorHash = `studio|${previewClotId}|${threshVal ?? 'none'}`;
+      }
+
+      const colorChanged =
+        colorHash !== lastColorHash && (!sim || nowMs - lastColorUpdateMs > 45 || lastColorHash === '');
+
+      if (colorChanged) {
+        lastColorHash = colorHash;
+        lastColorUpdateMs = nowMs;
+        const colAttr = treeBuild.geometry.getAttribute('color') as THREE.BufferAttribute;
+        const threshTint =
+          threshVal !== undefined ? clamp((450 - threshVal) / 350, 0, 0.32) : 0;
+
+        for (let ce = 0; ce < colorEntries.length; ce++) {
+          const { nid, idx, isEca, ranges } = colorEntries[ce];
+          const baseArterial = isEca ? colorEca : colorPerfused;
+          if (sim) {
+            const flow = sim.contrast.nodeFlowFactor[nid] ?? 1;
+            const conc = sim.contrast.nodeConcentration[nid] ?? 0;
+            // Blend crisp steel-cyan (hypoperfused) -> vibrant luminous coral-red (perfused)
+            tmpColor.copy(colorHypo).lerp(baseArterial, clamp(flow, 0, 1));
+            // Flash bright electric cyan during iodine contrast bolus
+            if (conc > 0.05) {
+              tmpColor.lerp(colorContrast, clamp(conc * 0.85, 0, 0.85));
+            }
+            // Subtle amber/crimson wall-tension tint where XPBD traction strain is significant
+            if (strainArr && idx >= 0) {
+              const sv = strainArr[idx];
+              if (sv > STRAIN_ONSET) {
+                const t = clamp((sv - STRAIN_ONSET) / 0.6, 0, 1);
+                tmpStrainColor.copy(colorStrainAmber).lerp(colorStrainCrimson, t);
+                tmpColor.lerp(tmpStrainColor, 0.18 + 0.4 * t);
+              }
+            }
+            // Calm amber luminal tint over segments constricted by mechanical vasospasm
+            if (hasSpasm && idx >= 0 && spasmRadiusMul[idx] < 0.96) {
+              const spAmt = clamp((1 - spasmRadiusMul[idx]) / 0.5, 0, 1);
+              tmpColor.lerp(colorSpasmAmber, 0.38 + 0.36 * spAmt);
+            }
+          } else {
+            const isOccluded = cachedPreviewDownstream.has(nid);
+            tmpColor.copy(isOccluded ? colorHypo : baseArterial);
+            if (!isOccluded && threshTint > 0.02) {
+              tmpColor.lerp(colorThresholdGlow, threshTint);
+            }
+          }
+
+          for (let r = 0; r < ranges.length; r++) {
+            const [start, count] = ranges[r];
+            for (let k = start; k < start + count; k++) {
+              colAttr.setXYZ(k, tmpColor.r, tmpColor.g, tmpColor.b);
+            }
+          }
+        }
+        colAttr.needsUpdate = true;
+      }
+
+      // -----------------------------------------------------------------------
+      // v8: 3D Pulsing Crimson SAH Extravasation Cloud at Perforation Site
+      // -----------------------------------------------------------------------
+      const perf = sim?.perforation;
+      if (perf && perf.position && (perf.active || perf.extravasationMl > 0.15)) {
+        lpsToThree(perf.position, sahCloudGroup.position);
+        const phase = deform && Number.isFinite(deform.cardiacPhase) ? deform.cardiacPhase : (nowMs * 0.0012) % 1;
+        const beat = perf.sealed ? 0 : systolicPulse(phase);
+        const radiusMm = clamp(2.2 + perf.extravasationMl * 1.45, 2.2, 13.5) * (1 + 0.16 * beat);
+        sahCloudGroup.scale.setScalar(radiusMm);
+        sahCoreMat.opacity = perf.sealed ? 0.28 : 0.5 + 0.2 * beat;
+        sahHaloMat.opacity = perf.sealed ? 0.12 : 0.2 + 0.12 * beat;
+        sahCloudGroup.visible = true;
+      } else {
+        sahCloudGroup.visible = false;
+      }
+
+      const previewDownstream = sim ? null : cachedPreviewDownstream;
+
+      // -----------------------------------------------------------------------
+      // Update 3D Thrombus Mesh & Emboli
+      // -----------------------------------------------------------------------
+      const pulse = 1 + 0.09 * Math.sin(nowMs * 0.0055);
+      clotMat.emissiveIntensity = 0.35 + 0.28 * (0.5 + 0.5 * Math.sin(nowMs * 0.0055));
+
+      if (sim) {
+        const clot = sim.thrombus;
+        if (clot.status === 'extracted') {
+          clotGroup.visible = false;
+        } else {
+          clotGroup.visible = true;
+          const clotHash =
+            clot.status === 'retrieving' || clot.status === 'engaged'
+              ? `drag|${clot.currentPosition.x.toFixed(1)},${clot.currentPosition.y.toFixed(1)},${clot.currentPosition.z.toFixed(1)}|${clot.extractionProgress.toFixed(2)}`
+              : `static|${clot.anchorNodeId}|${clot.coveredNodeIds.length}|${
+                  activeDeformSrc ? deformSlowEpoch : 0
+                }`;
+
+          if (clotHash !== lastClotHash) {
+            lastClotHash = clotHash;
+            if (clot.status === 'retrieving' || clot.status === 'engaged') {
+              const p3 = lpsToThree(clot.currentPosition);
+              const shrink = clamp(1 - clot.extractionProgress * 0.45, 0.45, 1);
+              clotMesh.position.copy(p3);
+              clotMesh.scale.set(1.1 * shrink, 1.35 * shrink, 1.1 * shrink);
+              clotHalo.position.copy(p3);
+              swapGeometry(clotMesh, new THREE.SphereGeometry(2.3, 16, 12));
+            } else {
+              const pts = clot.coveredNodeIds
+                .map((id) => nodeLps(id))
+                .filter((p): p is Vec3 => Boolean(p));
+              const anchorNode = graph.nodes[clot.anchorNodeId];
+              const rad = Math.max(1.8, (anchorNode?.radius ?? 1.5) * 1.28);
+              if (pts.length >= 2) {
+                clotMesh.position.set(0, 0, 0);
+                clotMesh.scale.set(1, 1, 1);
+                swapGeometry(clotMesh, buildDeviceTubeGeometry(pts, rad, 12));
+                const mid = pts[Math.floor(pts.length / 2)];
+                lpsToThree(mid, clotHalo.position);
+              } else if (anchorNode) {
+                nodeThreePos(anchorNode.id, clotMesh.position);
+                clotMesh.scale.set(1, 1, 1);
+                swapGeometry(clotMesh, new THREE.SphereGeometry(rad * 1.3, 16, 12));
+                clotHalo.position.copy(clotMesh.position);
+              }
+            }
+          }
+          clotHalo.scale.setScalar(pulse);
+        }
+
+        // Distal emboli
+        const embHash = `${clot.distalEmboliNodeIds.join(',')}|${
+          activeDeformSrc ? deformSlowEpoch : 0
+        }`;
+        if (embHash !== lastEmboliHash) {
+          lastEmboliHash = embHash;
+          while (emboliGroup.children.length > 0) {
+            emboliGroup.remove(emboliGroup.children[0]);
+          }
+          for (const eid of clot.distalEmboliNodeIds) {
+            const n = graph.nodes[eid];
+            if (!n) continue;
+            const m = new THREE.Mesh(emboliSphereGeo, emboliMat);
+            nodeThreePos(eid, m.position);
+            emboliGroup.add(m);
+          }
+        }
+      } else {
+        // Case Studio mode: render clot along clotNodeId + clotLengthMm
+        const cid = clotNodeIdRef.current ?? clinicalCase.initialClotNodeId;
+        const cLen = clotLengthRef.current ?? clinicalCase.initialClotLengthMm;
+        const clotHash = `studio|${cid}|${cLen}`;
+        clotGroup.visible = Boolean(cid && graph.nodes[cid]);
+        if (clotHash !== lastClotHash && cid && graph.nodes[cid]) {
+          lastClotHash = clotHash;
+          const spanNodes = collectClotSpanNodes(graph, cid, cLen);
+          const pts = spanNodes.map((n) => n.position);
+          const rad = Math.max(1.8, (graph.nodes[cid]?.radius ?? 1.5) * 1.32);
+          if (pts.length >= 2) {
+            clotMesh.position.set(0, 0, 0);
+            clotMesh.scale.set(1, 1, 1);
+            swapGeometry(clotMesh, buildDeviceTubeGeometry(pts, rad, 12));
+            lpsToThree(pts[Math.floor(pts.length / 2)], clotHalo.position);
+          } else {
+            lpsToThree(graph.nodes[cid].position, clotMesh.position);
+            clotMesh.scale.set(1, 1, 1);
+            swapGeometry(clotMesh, new THREE.SphereGeometry(rad * 1.35, 16, 12));
+            clotHalo.position.copy(clotMesh.position);
+          }
+        }
+        clotHalo.scale.setScalar(pulse);
+      }
+
+      // -----------------------------------------------------------------------
+      // Update Live 3D Coaxial Devices (when simState is provided)
+      // -----------------------------------------------------------------------
+      if (sim) {
+        devicesGroup.visible = true;
+        const {
+          devices,
+          bgcBalloonInflated,
+          aspirationPumpOn,
+          stentrieverDeployed,
+        } = sim.coaxial;
+
+        // 1. BGC + Balloon
+        const bgc = devices.bgc;
+        const bgcHash =
+          bgc && bgc.inserted
+            ? `${bgc.insertionMm.toFixed(1)}|${bgc.curvePoints.length}|${bgcBalloonInflated}`
+            : 'off';
+        if (bgcHash !== lastBgcHash) {
+          lastBgcHash = bgcHash;
+          if (bgc && bgc.inserted && bgc.curvePoints.length >= 2) {
+            swapGeometry(
+              bgcMesh,
+              buildDeviceTubeGeometry(
+                bgc.curvePoints.map((c) => c.position),
+                Math.max(1.15, bgc.outerDiameterMm * 0.45),
+                10
+              )
+            );
+            if (bgcBalloonInflated) {
+              const idx = Math.max(0, bgc.curvePoints.length - 3);
+              lpsToThree(bgc.curvePoints[idx].position, bgcBalloonMesh.position);
+              bgcBalloonMesh.visible = true;
+            } else {
+              bgcBalloonMesh.visible = false;
+            }
+          } else {
+            swapGeometry(bgcMesh, null);
+            bgcBalloonMesh.visible = false;
+          }
+        }
+
+        // 2. Aspiration Catheter + Suction Indicator
+        const asp = devices.aspiration;
+        const aspHash =
+          asp && asp.inserted
+            ? `${asp.insertionMm.toFixed(1)}|${asp.curvePoints.length}`
+            : 'off';
+        if (aspHash !== lastAspHash) {
+          lastAspHash = aspHash;
+          if (asp && asp.inserted && asp.curvePoints.length >= 2) {
+            swapGeometry(
+              aspMesh,
+              buildDeviceTubeGeometry(
+                asp.curvePoints.map((c) => c.position),
+                Math.max(0.85, asp.outerDiameterMm * 0.44),
+                9
+              )
+            );
+          } else {
+            swapGeometry(aspMesh, null);
+          }
+        }
+        if (asp && asp.inserted && asp.curvePoints.length >= 2) {
+          const cp = asp.curvePoints;
+          const tip = cp[cp.length - 1].position;
+          const prev = cp[cp.length - 2].position;
+          const tLps = normalize3({
+            x: tip.x - prev.x,
+            y: tip.y - prev.y,
+            z: tip.z - prev.z,
+          });
+          const refVec: Vec3 =
+            Math.abs(tLps.y) < 0.88 ? { x: 0, y: -1, z: 0 } : { x: 1, y: 0, z: 0 };
+          const n1 = normalize3(cross3(refVec, tLps));
+          const n2 = normalize3(cross3(tLps, n1));
+          const rad = (asp.torqueDeg * Math.PI) / 180;
+          const bDir: Vec3 = {
+            x: n1.x * Math.cos(rad) + n2.x * Math.sin(rad),
+            y: n1.y * Math.cos(rad) + n2.y * Math.sin(rad),
+            z: n1.z * Math.cos(rad) + n2.z * Math.sin(rad),
+          };
+          const bPerp = normalize3(cross3(tLps, bDir));
+          // LPS -> Three (x, z, -y) basis: +Y = catheter axis, +X = 35° bevel leading edge
+          bevelAxisX.set(bDir.x, bDir.z, -bDir.y).normalize();
+          bevelAxisY.set(tLps.x, tLps.z, -tLps.y).normalize();
+          bevelAxisZ.set(bPerp.x, bPerp.z, -bPerp.y).normalize();
+          bevelBasisMat.makeBasis(bevelAxisX, bevelAxisY, bevelAxisZ);
+          lpsToThree(tip, aspBevelMesh.position);
+          aspBevelMesh.quaternion.setFromRotationMatrix(bevelBasisMat);
+          aspBevelMesh.visible = true;
+        } else {
+          aspBevelMesh.visible = false;
+        }
+        if (asp && asp.inserted && aspirationPumpOn) {
+          lpsToThree(asp.tipPosition, aspSuctionRing.position);
+          aspSuctionRing.lookAt(camera.position);
+          const sScale = 0.75 + 0.5 * ((nowMs * 0.004) % 1);
+          aspSuctionRing.scale.setScalar(1.4 - sScale * 0.55);
+          aspSuctionRing.visible = true;
+        } else {
+          aspSuctionRing.visible = false;
+        }
+
+        // 3. Microcatheter
+        const mc = devices.microcatheter;
+        const mcHash =
+          mc && mc.inserted
+            ? `${mc.insertionMm.toFixed(1)}|${mc.curvePoints.length}`
+            : 'off';
+        if (mcHash !== lastMcHash) {
+          lastMcHash = mcHash;
+          if (mc && mc.inserted && mc.curvePoints.length >= 2) {
+            swapGeometry(
+              mcMesh,
+              buildDeviceTubeGeometry(
+                mc.curvePoints.map((c) => c.position),
+                Math.max(0.55, mc.outerDiameterMm * 0.52),
+                8
+              )
+            );
+          } else {
+            swapGeometry(mcMesh, null);
+          }
+        }
+
+        // 4. Microwire + True 3D Torqued J-Tip
+        const wire = devices.microwire;
+        const wireHash =
+          wire && wire.inserted
+            ? `${wire.insertionMm.toFixed(1)}|${wire.torqueDeg.toFixed(1)}|${wire.curvePoints.length}`
+            : 'off';
+        if (wireHash !== lastWireHash) {
+          lastWireHash = wireHash;
+          if (wire && wire.inserted && wire.curvePoints.length >= 2) {
+            swapGeometry(
+              wireMesh,
+              buildDeviceTubeGeometry(
+                wire.curvePoints.map((c) => c.position),
+                0.36,
+                6
+              )
+            );
+            // Build 3D J-tip matching FluoroscopyViewport exact LPS frame!
+            const cp = wire.curvePoints;
+            const tip = cp[cp.length - 1].position;
+            const prev = cp[cp.length - 2].position;
+            const t = normalize3({
+              x: tip.x - prev.x,
+              y: tip.y - prev.y,
+              z: tip.z - prev.z,
+            });
+            const refVec: Vec3 =
+              Math.abs(t.y) < 0.88 ? { x: 0, y: -1, z: 0 } : { x: 1, y: 0, z: 0 };
+            const n1 = normalize3(cross3(refVec, t));
+            const n2 = normalize3(cross3(t, n1));
+            const rad = (wire.torqueDeg * Math.PI) / 180;
+            const bendDir: Vec3 = {
+              x: n1.x * Math.cos(rad) + n2.x * Math.sin(rad),
+              y: n1.y * Math.cos(rad) + n2.y * Math.sin(rad),
+              z: n1.z * Math.cos(rad) + n2.z * Math.sin(rad),
+            };
+            const jPts: Vec3[] = [];
+            for (let k = 0; k <= 6; k++) {
+              const u = k / 6;
+              const fwd = 4.6 * (u - 0.16 * u * u * u);
+              const lat = 2.6 * u * u;
+              jPts.push({
+                x: tip.x + t.x * fwd + bendDir.x * lat,
+                y: tip.y + t.y * fwd + bendDir.y * lat,
+                z: tip.z + t.z * fwd + bendDir.z * lat,
+              });
+            }
+            swapGeometry(wireJTipMesh, buildDeviceTubeGeometry(jPts, 0.42, 6));
+          } else {
+            swapGeometry(wireMesh, null);
+            swapGeometry(wireJTipMesh, null);
+          }
+        }
+
+        // 5. Stentriever Metallic Diamond-Cell Mesh (flares ×1.18 radially under active Push-and-Fluff)
+        const stent = devices.stentriever;
+        const stentPushFluff = Boolean(sim.coaxial.stentPushFluff);
+        const stentHash =
+          stent && stent.inserted && stentrieverDeployed > 0.04
+            ? `${stent.insertionMm.toFixed(1)}|${stentrieverDeployed.toFixed(2)}|${stentPushFluff ? 1 : 0}|${stent.curvePoints.length}`
+            : 'off';
+        if (stentHash !== lastStentHash) {
+          lastStentHash = stentHash;
+          if (
+            stent &&
+            stent.inserted &&
+            stentrieverDeployed > 0.04 &&
+            stent.curvePoints.length >= 2
+          ) {
+            swapGeometry(
+              stentMesh,
+              buildStentrieverMeshGeometry(stent.curvePoints, stentrieverDeployed, stentPushFluff)
+            );
+          } else {
+            swapGeometry(stentMesh, null);
+          }
+        }
+      } else {
+        devicesGroup.visible = false;
+      }
+
+      // -----------------------------------------------------------------------
+      // v2 Live GPU Particle Stream (falls back to synthetic tracers when absent)
+      // -----------------------------------------------------------------------
+      const liveDrawn = updateLiveParticles(sim);
+      liveParticles.visible = liveDrawn;
+      flowParticles.visible = !liveDrawn;
+
+      // -----------------------------------------------------------------------
+      // Tier 4 (#16): GPU 3D Clot-Face Micro-CFD Wake Tracers
+      // -----------------------------------------------------------------------
+      const cfd = sim?.microCfd;
+      if (cfd && cfd.active && cfd.wakeData && cfd.wakeCount > 0) {
+        const wCount = Math.min(
+          MAX_MICRO_CFD_WAKE,
+          Math.floor(cfd.wakeCount),
+          Math.floor(cfd.wakeData.length / 7)
+        );
+        const wd = cfd.wakeData;
+        for (let i = 0, s = 0; i < wCount; i++, s += 7) {
+          // LPS -> Three (x, z, -y)
+          wakePosArr[i * 3] = wd[s];
+          wakePosArr[i * 3 + 1] = wd[s + 2];
+          wakePosArr[i * 3 + 2] = -wd[s + 1];
+          const spd = clamp(wd[s + 6], 0, 1);
+          wakeSpeedArr[i] = spd;
+          wakeAlphaArr[i] = 0.45 + 0.55 * spd;
+        }
+        wakePosAttr.needsUpdate = true;
+        wakeSpeedAttr.needsUpdate = true;
+        wakeAlphaAttr.needsUpdate = true;
+        microCfdGeo.setDrawRange(0, wCount);
+        microCfdMat.uniforms.uPixelRatio.value = renderer.getPixelRatio();
+        microCfdPoints.visible = wCount > 0;
+      } else {
+        microCfdPoints.visible = false;
+      }
+
+      // -----------------------------------------------------------------------
+      // Venous Sinus Fade (gated strictly to late capillary/venous DSA t >= 3.4s; hidden in Case Studio)
+      // -----------------------------------------------------------------------
+      if (hasSinuses) {
+        let venousTarget = 0;
+        const vp = sim?.contrast?.venousPhaseByTerritory;
+        const dsaSec = sim?.contrast?.dsaElapsedSec ?? 0;
+        if (sim && vp && dsaSec >= 3.4) {
+          let maxV = 0;
+          for (const key in vp) {
+            const val = vp[key as keyof typeof vp];
+            if (Number.isFinite(val) && val > maxV) maxV = val;
+          }
+          const ramp = clamp((dsaSec - 3.4) / 1.4, 0, 1);
+          venousTarget = clamp(maxV * ramp, 0, 1) * 0.26;
+        }
+        sinusOpacity += (venousTarget - sinusOpacity) * (1 - Math.exp(-5 * dt));
+        if (!sim) sinusOpacity = 0;
+        const sinusVisible = sinusOpacity > 0.004;
+        sinusGroup.visible = sinusVisible;
+        if (sinusVisible) sinusMat.opacity = sinusOpacity;
+      }
+
+      // -----------------------------------------------------------------------
+      // Update Animated Blood-Flow & Contrast Tracer Particles (synthetic fallback)
+      // -----------------------------------------------------------------------
+      if (!liveDrawn && treeBuild.edgeList.length > 0) {
+        const pPos = particleGeo.getAttribute('position') as THREE.BufferAttribute;
+        const pCol = particleGeo.getAttribute('color') as THREE.BufferAttribute;
+        for (let i = 0; i < particleState.length; i++) {
+          const ps = particleState[i];
+          const edge = treeBuild.edgeList[ps.edgeIdx];
+          const flow = sim
+            ? sim.contrast.nodeFlowFactor[edge.childId] ?? 1
+            : previewDownstream?.has(edge.childId)
+            ? 0.04
+            : 1;
+          const conc = sim ? sim.contrast.nodeConcentration[edge.childId] ?? 0 : 0;
+
+          ps.t += dt * ps.speed * (0.08 + flow * 1.45);
+          if (ps.t >= 1) {
+            ps.t -= 1;
+            ps.edgeIdx = (ps.edgeIdx + 17) % treeBuild.edgeList.length;
+          }
+
+          const curEdge = treeBuild.edgeList[ps.edgeIdx];
+          const px = curEdge.a.x + (curEdge.b.x - curEdge.a.x) * ps.t;
+          const py = curEdge.a.y + (curEdge.b.y - curEdge.a.y) * ps.t;
+          const pz = curEdge.a.z + (curEdge.b.z - curEdge.a.z) * ps.t;
+          pPos.setXYZ(i, px, py, pz);
+
+          if (conc > 0.12) {
+            pCol.setXYZ(i, 0.25, 0.9, 1.0);
+          } else if (flow < 0.3) {
+            pCol.setXYZ(i, 0.22, 0.35, 0.55);
+          } else {
+            pCol.setXYZ(i, 1.0, 0.45, 0.55);
+          }
+        }
+        pPos.needsUpdate = true;
+        pCol.needsUpdate = true;
+      }
+
+      // -----------------------------------------------------------------------
+      // Update Plane A & Plane B C-Arm X-Ray Frustum Indicators
+      // -----------------------------------------------------------------------
+      const showRays = Boolean(showRaysRef.current && sim);
+      frustumA.group.visible = showRays;
+      frustumB.group.visible = showRays;
+      if (showRays && sim) {
+        frustumA.updateFromAngles(sim.planeA);
+        frustumB.updateFromAngles(sim.planeB);
+      }
+
+      renderer.render(scene, camera);
+    };
+
+    rafId = window.requestAnimationFrame(animate);
+
+    // Full WebGL Cleanup on Unmount or Case Change
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+      dom.removeEventListener('pointerdown', onPointerDown);
+      dom.removeEventListener('pointermove', onPointerMove);
+      dom.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('pointerleave', onPointerLeave);
+      dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('contextmenu', onContextMenu);
+
+      emboliSphereGeo.dispose();
+      emboliMat.dispose();
+      disposeObject3D(scene);
+      renderer.dispose();
+      if (dom.parentElement === container) {
+        container.removeChild(dom);
+      }
+    };
+  }, [clinicalCase.id, clinicalCase.graph]);
+
+  const hasDeformation = Boolean(
+    simState?.deformation &&
+      simState.deformation.positions?.length === clinicalCase.graph.orderedNodeIds.length * 3
+  );
+  const hasLiveParticles = Boolean(simState?.particles && simState.particles.count > 0);
+  const hasVenousSinuses = Boolean(simState && clinicalCase.graph.venousSinuses?.length);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative w-full h-full min-h-[200px] bg-[#090c10] overflow-hidden rounded-md border border-[#263142] select-none ${className}`}
+    >
+      {/* Top-Left 3D Vascular Twin Header Badge (compact so it never collides with AP/LAT/Top/Reset at 1280px) */}
+      <div className="pointer-events-none absolute top-2 left-2 flex flex-wrap items-center gap-1 z-10 max-w-[calc(100%-174px)]">
+        <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border bg-[#11161f]/90 border-[#263142] text-[#d8e0ea] font-mono text-[10px] font-semibold tracking-wider whitespace-nowrap">
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              hasDeformation ? 'bg-[#10b981]' : 'bg-[#5299d3]'
+            }`}
+            title={hasDeformation ? 'Live deformable arterial wall' : '3D Vascular Twin'}
+          />
+          3D TWIN
+        </span>
+        {simState && showCArmRays && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#11161f]/90 border-[#263142] text-[#94a3b8] font-mono text-[9.5px] whitespace-nowrap">
+            <Eye className="w-2.5 h-2.5 text-[#5299d3]" />
+            BEAMS
+          </span>
+        )}
+        {onSelectVesselNode && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#11161f]/90 border-[#263142] text-[#e2e8f0] font-mono text-[9.5px] whitespace-nowrap">
+            <Crosshair className="w-2.5 h-2.5 text-[#cf4a4a]" />
+            CLICK VESSEL
+          </span>
+        )}
+      </div>
+
+      {/* Top-Right Hospital 3D Orientation Views (AP · LAT · Top) + Reset */}
+      <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
+        <div className="flex items-center rounded border border-[#263142] bg-[#11161f]/90 overflow-hidden font-mono text-[9.5px]">
+          <button
+            type="button"
+            onClick={() => handleQuickView('ap')}
+            title="Anterior-Posterior (AP) view"
+            className="px-1.5 py-0.5 text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b2230] border-r border-[#263142] transition-colors"
+          >
+            AP
+          </button>
+          <button
+            type="button"
+            onClick={() => handleQuickView('lat')}
+            title="Left Lateral (LAT) view"
+            className="px-1.5 py-0.5 text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b2230] border-r border-[#263142] transition-colors"
+          >
+            LAT
+          </button>
+          <button
+            type="button"
+            onClick={() => handleQuickView('top')}
+            title="Superior axial (Top) Circle of Willis view"
+            className="px-1.5 py-0.5 text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b2230] transition-colors"
+          >
+            Top
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={handleResetView}
+          title="Reset 3D Camera"
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#11161f]/90 hover:bg-[#1b2230] border-[#263142] text-[#94a3b8] hover:text-[#e2e8f0] font-mono text-[9.5px] transition-colors"
+        >
+          <RotateCcw className="w-2.5 h-2.5" />
+          Reset
+        </button>
+      </div>
+
+      {/* Hover Tooltip in Case Studio Interactive Placement Mode */}
+      {hoveredInfo && (
+        <div
+          style={{
+            left: Math.min(hoveredInfo.x + 14, (containerRef.current?.clientWidth ?? 300) - 180),
+            top: Math.max(8, hoveredInfo.y - 34),
+          }}
+          className="pointer-events-none absolute z-20 px-2 py-1 rounded bg-[#11161f]/95 border border-[#263142] border-l-2 border-l-[#5299d3] shadow-md font-mono text-[10.5px] text-[#e2e8f0] whitespace-nowrap"
+        >
+          <div className="font-semibold text-[#e2e8f0]">{hoveredInfo.name}</div>
+          <div className="text-[10px] text-[#94a3b8]">
+            Lumen Ø {hoveredInfo.diameterMm.toFixed(1)} mm · Click to set clot
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Legend Bar (clean wrapping single-line labels, never clips at 1280×800) */}
+      <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex flex-wrap items-end justify-between gap-1.5 font-mono text-[9.5px] text-[#94a3b8]">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 bg-[#090c10]/85 border border-[#263142] rounded px-2 py-0.5 max-w-full">
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#d9475e]" />
+            Perfused
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#4e8bc4]" />
+            Ischemic
+          </span>
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#991b1b] ring-1 ring-[#cf4a4a]/60" />
+            Clot
+          </span>
+          {hasDeformation && (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#d99b26]" />
+              Strain
+            </span>
+          )}
+          {hasLiveParticles && (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#d6ebff]" />
+              Contrast
+            </span>
+          )}
+          {hasVenousSinuses && (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#6f7fbf]" />
+              Venous
+            </span>
+          )}
+        </div>
+        <div className="hidden 2xl:block bg-[#090c10]/85 border border-[#263142] rounded px-1.5 py-0.5 whitespace-nowrap">
+          Drag: Orbit · Shift: Pan · Wheel: Zoom
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,17 @@
+[package]
+name = "neurovist-physics"
+version = "0.2.0"
+edition = "2021"
+description = "NeuroVIST v2 Rust/WASM Coupled XPBD Cosserat Rod, Deformable Cerebral Artery, Pulsatile Poiseuille Hemodynamics & Lagrangian Particle Engine"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+*.tsbuildinfo
+
+# Rust build artifacts (keep compiled src/wasm/neurovist_physics committed for zero-Rust CI builds)
+crates/*/target/
+target/
+
+# Local video captures & scratch files
+*.mp4
+*.webm
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
