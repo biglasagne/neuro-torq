@@ -1030,34 +1030,44 @@ function drawDevices(
         strokePoly(distal);
       }
 
-      const tipCp = cp[cp.length - 1];
-      const prevCp = cp[cp.length - 2];
-      const t = normalize3({
-        x: tipCp.position.x - prevCp.position.x,
-        y: tipCp.position.y - prevCp.position.y,
-        z: tipCp.position.z - prevCp.position.z,
-      });
-      const { n1, n2 } = buildWireNormalFrame(t);
-      const q = (wire.torqueDeg * Math.PI) / 180;
-      const bend: Vec3 = {
-        x: n1.x * Math.cos(q) + n2.x * Math.sin(q),
-        y: n1.y * Math.cos(q) + n2.y * Math.sin(q),
-        z: n1.z * Math.cos(q) + n2.z * Math.sin(q),
-      };
       const j2d: Array<{ x: number; y: number }> = [];
-      for (let k = 0; k <= 6; k++) {
-        const u = k / 6;
-        const fwd = 4.6 * (u - 0.16 * u * u * u);
-        const lat = 2.6 * u * u;
-        const pj = projectPoint3DTo2D(
-          {
-            x: tipCp.position.x + t.x * fwd + bend.x * lat,
-            y: tipCp.position.y + t.y * fwd + bend.y * lat,
-            z: tipCp.position.z + t.z * fwd + bend.z * lat,
-          },
-          camera
-        );
-        if (pj.visible) j2d.push({ x: pj.x, y: pj.y });
+      if (wire.jTipPoints && wire.jTipPoints.length >= 2) {
+        // Single-source-of-truth lumen-clamped elastic J-tip from physics solver
+        for (let k = 0; k < wire.jTipPoints.length; k++) {
+          const pj = projectPoint3DTo2D(wire.jTipPoints[k], camera);
+          if (pj.visible) j2d.push({ x: pj.x, y: pj.y });
+        }
+      } else {
+        // Tight lumen-clamped fallback if jTipPoints is absent
+        const tipCp = cp[cp.length - 1];
+        const prevCp = cp[cp.length - 2];
+        const t = normalize3({
+          x: tipCp.position.x - prevCp.position.x,
+          y: tipCp.position.y - prevCp.position.y,
+          z: tipCp.position.z - prevCp.position.z,
+        });
+        const { n1, n2 } = buildWireNormalFrame(t);
+        const q = ((wire.distalTorqueDeg ?? wire.torqueDeg) * Math.PI) / 180;
+        const bend: Vec3 = {
+          x: n1.x * Math.cos(q) + n2.x * Math.sin(q),
+          y: n1.y * Math.cos(q) + n2.y * Math.sin(q),
+          z: n1.z * Math.cos(q) + n2.z * Math.sin(q),
+        };
+        const maxLat = Math.min(1.05, Math.max(0.45, tipCp.radiusMm * 0.65));
+        for (let k = 0; k <= 6; k++) {
+          const u = k / 6;
+          const fwd = 2.8 * (u - 0.14 * u * u * u);
+          const lat = maxLat * u * u;
+          const pj = projectPoint3DTo2D(
+            {
+              x: tipCp.position.x + t.x * fwd + bend.x * lat,
+              y: tipCp.position.y + t.y * fwd + bend.y * lat,
+              z: tipCp.position.z + t.z * fwd + bend.z * lat,
+            },
+            camera
+          );
+          if (pj.visible) j2d.push({ x: pj.x, y: pj.y });
+        }
       }
       if (j2d.length >= 2) {
         ctx.strokeStyle = '#05070a';
@@ -1626,6 +1636,9 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
         sim.examMode ? 1 : 0,
         devSig,
         devs.microwire.torqueDeg.toFixed(0),
+        (devs.microwire.distalTorqueDeg ?? devs.microwire.torqueDeg).toFixed(0),
+        (devs.microwire.jTipWallContact ?? 0).toFixed(2),
+        devs.microwire.jTipPoints?.length ?? 0,
         sim.coaxial.stentrieverDeployed.toFixed(2),
         sim.coaxial.stentPushFluff ? 1 : 0,
         sim.coaxial.bgcBalloonInflated ? 1 : 0,
@@ -1647,6 +1660,8 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
         (contrast.pixelShiftY ?? 0).toFixed(2),
         (contrast.landmarkMix ?? 0.08).toFixed(2),
         defHash.toFixed(1),
+        (sim.deformation?.maxWallBulgeMm ?? 0).toFixed(2),
+        sim.deformation?.wallContacts?.length ?? 0,
         Math.round(sim.metrics.reperfusionPercent),
         sim.vasospasm?.active ? Math.round((sim.vasospasm.severity ?? 0) * 50) : 0,
         sim.perforation?.active

@@ -18,8 +18,10 @@ import type {
   MicroCfdState,
   SimulationState,
   VascularGraph,
+  Vec3,
   VesselNode,
   VesselTerritory,
+  WallBulgeContact,
 } from '../types/simulation';
 import initWasm, {
   initSync,
@@ -148,6 +150,50 @@ export function classifyVesselZone(node: VesselNode): number {
   }
   if (node.territory === 'right_eca' || node.territory === 'left_eca') return 1;
   return 7; // ACA / Basilar / PCA
+}
+
+/**
+ * v9: Zone-dependent Holzapfel wall compliance & mobility parameters:
+ * - Petrous ICA (zone 2, encased in temporal bone): near-rigid (compliance 0.06, mobility 0.02, cap 0.06 mm)
+ * - Cavernous siphon (zone 3, dural sinus): moderate (compliance 0.42, mobility 0.35, cap 0.45 mm)
+ * - CSF-suspended Supraclinoid/M1/M2/ACA (zones 4-7): compliant & mobile (compliance 0.88-0.92, cap 0.95 mm)
+ */
+export function getZoneWallBiomechanics(zone: number): {
+  compliance: number;
+  mobility: number;
+  maxBulgeCapMm: number;
+} {
+  switch (zone) {
+    case 2:
+      return { compliance: 0.06, mobility: 0.02, maxBulgeCapMm: 0.06 };
+    case 3:
+      return { compliance: 0.42, mobility: 0.35, maxBulgeCapMm: 0.45 };
+    case 0:
+      return { compliance: 0.5, mobility: 0.25, maxBulgeCapMm: 0.55 };
+    case 1:
+      return { compliance: 0.65, mobility: 0.8, maxBulgeCapMm: 0.7 };
+    case 4:
+      return { compliance: 0.92, mobility: 0.9, maxBulgeCapMm: 0.95 };
+    case 5:
+      return { compliance: 0.92, mobility: 0.95, maxBulgeCapMm: 0.95 };
+    case 6:
+      return { compliance: 0.88, mobility: 1.0, maxBulgeCapMm: 0.95 };
+    default:
+      return { compliance: 0.88, mobility: 0.9, maxBulgeCapMm: 0.95 };
+  }
+}
+
+/** v9: Raw wall-contact demand emitted by microwire J-tip or high-contact catheter outer bends */
+export interface WallContactPushInput {
+  deviceId: DeviceId;
+  nodeId: string;
+  position: Vec3;
+  normal: Vec3;
+  bulgeDemandMm: number;
+  advanceSpeedMmPerSec: number;
+  radiusMm: number;
+  radiusOfInfluenceMm: number;
+  allowLateralShift: boolean;
 }
 
 function mapClotPhenotypeCode(firmness: SimulationState['thrombus']['firmness']): number {
@@ -870,6 +916,14 @@ interface PhysicsSession {
   nodeIndexMap: Map<string, number>;
   wasmKernel: NeuroVistKernel | null;
   tsMirror: TsMirrorSession;
+  /** v9: Persistent smooth viscoelastic lateral shift from wire J-tip / catheter wall push (N*3 mm) */
+  contactDispMm: Float32Array;
+  /** v9: Precomputed per-node zone mobility (0.02 Petrous .. 1.0 M2) */
+  nodeMobility: Float32Array;
+  /** v9: Precomputed per-node rest positions in LPS mm (N*3) */
+  restPosMm: Float32Array;
+  /** v9: Temporally smoothed wall-bulge contacts (tau ~= 0.16s recoil) */
+  smoothedContacts: Map<DeviceId, WallBulgeContact>;
 }
 
 const sessions = new Map<string, PhysicsSession>();
@@ -892,8 +946,18 @@ function getOrCreateSession(
   }
 
   const nodeIndexMap = new Map<string, number>();
+  const nodeMobility = new Float32Array(n);
+  const restPosMm = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
-    nodeIndexMap.set(graph.orderedNodeIds[i], i);
+    const id = graph.orderedNodeIds[i];
+    nodeIndexMap.set(id, i);
+    const node = graph.nodes[id];
+    const z = classifyVesselZone(node);
+    const calcStiff = 1 / (1 + 2.2 * (node.calcification ?? 0));
+    nodeMobility[i] = getZoneWallBiomechanics(z).mobility * calcStiff;
+    restPosMm[i * 3] = node.position.x;
+    restPosMm[i * 3 + 1] = node.position.y;
+    restPosMm[i * 3 + 2] = node.position.z;
   }
 
   const tsMirror = createTsMirror(graph, nodeIndexMap);
@@ -901,7 +965,16 @@ function getOrCreateSession(
     ? buildWasmKernel(graph, nodeIndexMap, clotFirmness, clotLengthMm)
     : null;
 
-  sess = { key, nodeIndexMap, wasmKernel, tsMirror };
+  sess = {
+    key,
+    nodeIndexMap,
+    wasmKernel,
+    tsMirror,
+    contactDispMm: new Float32Array(n * 3),
+    nodeMobility,
+    restPosMm,
+    smoothedContacts: new Map<DeviceId, WallBulgeContact>(),
+  };
   // Keep memory bounded (max 4 cached sessions)
   if (sessions.size >= 4) {
     const oldestKey = sessions.keys().next().value;
@@ -958,6 +1031,259 @@ function buildWasmKernel(
   } catch {
     return null;
   }
+}
+
+/**
+ * v9: Evolves localized Holzapfel directional wall tenting/bulging (`wallContacts`) and coupled
+ * whole-segment lateral vessel shift (`contactDispMm`, Gaussian falloff sigma = 10.5 mm weighted by
+ * zone mobility) with smooth viscoelastic rise & recoil (`tau = 0.16 s`).
+ */
+function applyCoupledWallContactsAndLateralShift(
+  sess: PhysicsSession,
+  graph: VascularGraph,
+  positions: Float32Array,
+  wallStrain: Float32Array,
+  pushInputs: WallContactPushInput[] | undefined,
+  dtSec: number,
+  baseMaxShiftMm: number
+): {
+  wallContacts: WallBulgeContact[];
+  maxWallBulgeMm: number;
+  maxShiftMm: number;
+} {
+  const dt = clamp(dtSec, 0.001, 0.05);
+  const tau = 0.16;
+  const alpha = 1 - Math.exp(-dt / tau);
+  const n = graph.orderedNodeIds.length;
+
+  const seenDevices = new Set<DeviceId>();
+  const activeShiftSources: Array<{
+    cx: number;
+    cy: number;
+    cz: number;
+    fx: number;
+    fy: number;
+    fz: number;
+    territory: VesselTerritory;
+    sideX: number;
+  }> = [];
+
+  if (pushInputs && pushInputs.length > 0) {
+    for (let k = 0; k < pushInputs.length; k++) {
+      const inp = pushInputs[k];
+      const node = graph.nodes[inp.nodeId];
+      if (!node) continue;
+
+      const zone = classifyVesselZone(node);
+      const bio = getZoneWallBiomechanics(zone);
+      const calcStiff = 1 / (1 + 2.2 * (node.calcification ?? 0));
+      const maxBulge = Math.min(bio.maxBulgeCapMm, 0.42 * Math.max(0.4, inp.radiusMm)) * calcStiff;
+
+      const pushGain =
+        inp.advanceSpeedMmPerSec > 0.5
+          ? 1 + clamp(inp.advanceSpeedMmPerSec / 14, 0, 1.2) * 0.75
+          : inp.advanceSpeedMmPerSec < -0.5
+            ? 0.22
+            : 1.0;
+
+      const targetBulgeMm =
+        inp.bulgeDemandMm > 0.015
+          ? maxBulge * (1 - Math.exp(-1.75 * inp.bulgeDemandMm * pushGain * bio.compliance))
+          : 0;
+
+      const nLen = Math.hypot(inp.normal.x, inp.normal.y, inp.normal.z) || 1;
+      const nx = inp.normal.x / nLen;
+      const ny = inp.normal.y / nLen;
+      const nz = inp.normal.z / nLen;
+
+      if (targetBulgeMm > 0.008) {
+        seenDevices.add(inp.deviceId);
+        const prev = sess.smoothedContacts.get(inp.deviceId);
+        if (prev) {
+          const nextBulge = prev.bulgeMm + (targetBulgeMm - prev.bulgeMm) * alpha;
+          // Smoothly rotate normal and slide contact position along vessel
+          const nBlend = clamp(alpha * 1.45, 0.15, 0.85);
+          let rnx = prev.normal.x + (nx - prev.normal.x) * nBlend;
+          let rny = prev.normal.y + (ny - prev.normal.y) * nBlend;
+          let rnz = prev.normal.z + (nz - prev.normal.z) * nBlend;
+          const rnl = Math.hypot(rnx, rny, rnz) || 1;
+          rnx /= rnl;
+          rny /= rnl;
+          rnz /= rnl;
+
+          sess.smoothedContacts.set(inp.deviceId, {
+            position: {
+              x: prev.position.x + (inp.position.x - prev.position.x) * nBlend,
+              y: prev.position.y + (inp.position.y - prev.position.y) * nBlend,
+              z: prev.position.z + (inp.position.z - prev.position.z) * nBlend,
+            },
+            normal: { x: rnx, y: rny, z: rnz },
+            bulgeMm: nextBulge,
+            radiusOfInfluenceMm: inp.radiusOfInfluenceMm,
+            strain: clamp(nextBulge / Math.max(0.22, maxBulge * 0.92), 0, 1),
+            nodeId: inp.nodeId,
+            deviceId: inp.deviceId,
+          });
+        } else {
+          const initBulge = targetBulgeMm * Math.min(1, alpha * 1.35);
+          sess.smoothedContacts.set(inp.deviceId, {
+            position: { ...inp.position },
+            normal: { x: nx, y: ny, z: nz },
+            bulgeMm: initBulge,
+            radiusOfInfluenceMm: inp.radiusOfInfluenceMm,
+            strain: clamp(initBulge / Math.max(0.22, maxBulge * 0.92), 0, 1),
+            nodeId: inp.nodeId,
+            deviceId: inp.deviceId,
+          });
+        }
+
+        // Queue coupled whole-segment lateral arterial push when device pushes strongly into mobile wall
+        if (inp.allowLateralShift && inp.bulgeDemandMm > 0.02) {
+          const shiftPushGain = 1.25 + clamp(Math.max(0, inp.advanceSpeedMmPerSec) / 12, 0, 1.4) * 0.95;
+          const pushAmp = clamp(
+            inp.bulgeDemandMm * shiftPushGain * bio.mobility * calcStiff,
+            0,
+            2.35
+          );
+          if (pushAmp > 0.01) {
+            activeShiftSources.push({
+              cx: inp.position.x,
+              cy: inp.position.y,
+              cz: inp.position.z,
+              fx: nx * pushAmp,
+              fy: ny * pushAmp,
+              fz: nz * pushAmp,
+              territory: node.territory,
+              sideX: node.position.x,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Smooth elastic recoil for any contacts no longer being pushed
+  for (const [devId, prev] of sess.smoothedContacts.entries()) {
+    if (seenDevices.has(devId)) continue;
+    const decayed = prev.bulgeMm * (1 - alpha);
+    if (decayed < 0.008) {
+      sess.smoothedContacts.delete(devId);
+    } else {
+      sess.smoothedContacts.set(devId, {
+        ...prev,
+        bulgeMm: decayed,
+        strain: prev.strain * (1 - alpha),
+      });
+    }
+  }
+
+  // Evolve whole-segment lateral vessel shift with Gaussian spatial falloff (sigma = 10.5 mm)
+  const disp = sess.contactDispMm;
+  const invTwoSigma2 = 1 / (2 * 10.5 * 10.5);
+  const hasSources = activeShiftSources.length > 0;
+  let anyDispNonZero = false;
+
+  for (let i = 0; i < n; i++) {
+    const i3 = i * 3;
+    let tx = 0;
+    let ty = 0;
+    let tz = 0;
+    const mob = sess.nodeMobility[i];
+
+    if (hasSources && mob > 0.005) {
+      const px = positions[i3];
+      const py = positions[i3 + 1];
+      const pz = positions[i3 + 2];
+      for (let s = 0; s < activeShiftSources.length; s++) {
+        const src = activeShiftSources[s];
+        const dx = px - src.cx;
+        const dy = py - src.cy;
+        const dz = pz - src.cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > 28 * 28) continue;
+        // Avoid pushing contralateral hemisphere vessels across midline
+        if (src.sideX * sess.restPosMm[i3] < -25) continue;
+        const w = Math.exp(-d2 * invTwoSigma2) * mob;
+        tx += src.fx * w;
+        ty += src.fy * w;
+        tz += src.fz * w;
+      }
+    }
+
+    const nx = disp[i3] + (tx - disp[i3]) * alpha;
+    const ny = disp[i3 + 1] + (ty - disp[i3 + 1]) * alpha;
+    const nz = disp[i3 + 2] + (tz - disp[i3 + 2]) * alpha;
+
+    if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) < 1e-4) {
+      disp[i3] = 0;
+      disp[i3 + 1] = 0;
+      disp[i3 + 2] = 0;
+    } else {
+      disp[i3] = nx;
+      disp[i3 + 1] = ny;
+      disp[i3 + 2] = nz;
+      anyDispNonZero = true;
+    }
+  }
+
+  let maxShiftMm = baseMaxShiftMm;
+  if (anyDispNonZero) {
+    maxShiftMm = 0;
+    for (let i = 0; i < n; i++) {
+      const i3 = i * 3;
+      let px = positions[i3] + disp[i3];
+      let py = positions[i3 + 1] + disp[i3 + 1];
+      let pz = positions[i3 + 2] + disp[i3 + 2];
+      const rx = sess.restPosMm[i3];
+      const ry = sess.restPosMm[i3 + 1];
+      const rz = sess.restPosMm[i3 + 2];
+      const dx = px - rx;
+      const dy = py - ry;
+      const dz = pz - rz;
+      const dLen = Math.hypot(dx, dy, dz);
+      if (dLen > 12) {
+        const sc = 12 / dLen;
+        px = rx + dx * sc;
+        py = ry + dy * sc;
+        pz = rz + dz * sc;
+      }
+      positions[i3] = px;
+      positions[i3 + 1] = py;
+      positions[i3 + 2] = pz;
+      const clampedLen = Math.min(12, dLen);
+      if (clampedLen > maxShiftMm) maxShiftMm = clampedLen;
+      const dispStrain = clamp(clampedLen / 6.5, 0, 1);
+      if (dispStrain > wallStrain[i]) wallStrain[i] = dispStrain;
+    }
+  }
+
+  // Finalize immutable WallBulgeContact array aligned with the exact shifted positions
+  const wallContacts: WallBulgeContact[] = [];
+  let maxWallBulgeMm = 0;
+  for (const c of sess.smoothedContacts.values()) {
+    const idx = sess.nodeIndexMap.get(c.nodeId);
+    const shiftedPos =
+      idx !== undefined
+        ? {
+            x: c.position.x + disp[idx * 3],
+            y: c.position.y + disp[idx * 3 + 1],
+            z: c.position.z + disp[idx * 3 + 2],
+          }
+        : { ...c.position };
+
+    if (idx !== undefined) {
+      const tentStrain = clamp(c.strain * 0.85, 0, 1);
+      if (tentStrain > wallStrain[idx]) wallStrain[idx] = tentStrain;
+    }
+    if (c.bulgeMm > maxWallBulgeMm) maxWallBulgeMm = c.bulgeMm;
+    wallContacts.push({
+      ...c,
+      position: shiftedPos,
+      normal: { ...c.normal },
+    });
+  }
+
+  return { wallContacts, maxWallBulgeMm, maxShiftMm };
 }
 
 /**
@@ -1021,6 +1347,8 @@ export function createInitialDeformationAndParticles(
         cardiacPhase: 0,
         cardiacFlowFactor: 1,
         wasmActive: true,
+        wallContacts: [],
+        maxWallBulgeMm: 0,
       },
       particles: {
         count: pCount,
@@ -1039,6 +1367,8 @@ export function createInitialDeformationAndParticles(
       cardiacPhase: 0,
       cardiacFlowFactor: 1,
       wasmActive: false,
+      wallContacts: [],
+      maxWallBulgeMm: 0,
     },
     particles: {
       count: sess.tsMirror.particleCount,
@@ -1056,7 +1386,8 @@ export function stepCoupledPhysicsBridge(
   state: SimulationState,
   graph: VascularGraph,
   dtSec: number,
-  pullSpeedMmPerSec: number
+  pullSpeedMmPerSec: number,
+  wallPushInputs?: WallContactPushInput[]
 ): {
   deformation: ArterialDeformationState;
   particles: FluidParticleBuffer;
@@ -1069,7 +1400,32 @@ export function stepCoupledPhysicsBridge(
   const sess = getOrCreateSession(graph, state.thrombus.firmness, state.thrombus.lengthMm);
 
   if (!sess.wasmKernel) {
-    return stepTsMirror(sess.tsMirror, state, graph, sess.nodeIndexMap, dtSec, pullSpeedMmPerSec);
+    const mirror = stepTsMirror(
+      sess.tsMirror,
+      state,
+      graph,
+      sess.nodeIndexMap,
+      dtSec,
+      pullSpeedMmPerSec
+    );
+    const bulgeRes = applyCoupledWallContactsAndLateralShift(
+      sess,
+      graph,
+      mirror.deformation.positions,
+      mirror.deformation.wallStrain,
+      wallPushInputs,
+      dtSec,
+      mirror.deformation.maxShiftMm
+    );
+    return {
+      ...mirror,
+      deformation: {
+        ...mirror.deformation,
+        maxShiftMm: bulgeRes.maxShiftMm,
+        wallContacts: bulgeRes.wallContacts,
+        maxWallBulgeMm: bulgeRes.maxWallBulgeMm,
+      },
+    };
   }
 
   const kernel = sess.wasmKernel;
@@ -1272,15 +1628,27 @@ export function stepCoupledPhysicsBridge(
   // Keep helper unused-import warning free while ensuring graph traversal consistency
   void getGraphDescendants;
 
+  const bulgeRes = applyCoupledWallContactsAndLateralShift(
+    sess,
+    graph,
+    positions,
+    wallStrain,
+    wallPushInputs,
+    dt,
+    kernel.max_shift_mm()
+  );
+
   return {
     deformation: {
       positions,
       wallStrain,
-      maxShiftMm: kernel.max_shift_mm(),
+      maxShiftMm: bulgeRes.maxShiftMm,
       straighteningMm: kernel.straightening_mm(),
       cardiacPhase: kernel.cardiac_phase(),
       cardiacFlowFactor: kernel.cardiac_flow_factor(),
       wasmActive: true,
+      wallContacts: bulgeRes.wallContacts,
+      maxWallBulgeMm: bulgeRes.maxWallBulgeMm,
     },
     particles: {
       count: pCount,

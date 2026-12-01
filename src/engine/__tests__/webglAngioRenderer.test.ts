@@ -227,6 +227,105 @@ describe('webglAngioRenderer — instanced capsule packing & dynamic 3D Roadmap'
     }
     expect(cloudInstances).toBe(spasmRes.extravasationCount);
   });
+
+  it('applies local directional wallContacts tenting cleanly to DSA arterial and 3D Roadmap capsules', () => {
+    const clinicalCase = buildClinicalCase('rm1');
+    const sim = createInitialSimulationState(clinicalCase);
+    const bufBaseDsa = new Float32Array(4096 * CAPSULE_STRIDE_FLOATS);
+    const bufBulgeDsa = new Float32Array(4096 * CAPSULE_STRIDE_FLOATS);
+    const bufBaseRm = new Float32Array(4096 * CAPSULE_STRIDE_FLOATS);
+    const bufBulgeRm = new Float32Array(4096 * CAPSULE_STRIDE_FLOATS);
+
+    for (const id of clinicalCase.graph.orderedNodeIds) {
+      sim.contrast.nodeConcentration[id] = 0.85;
+      sim.contrast.roadmapConcentrations[id] = 0.85;
+    }
+    sim.contrast.roadmapCaptured = true;
+    const ap: CArmAngles = {
+      laoRao: 0,
+      cranCaud: 0,
+      fovCm: 22,
+      panX: 0,
+      panY: 0,
+      collimationX: 0,
+      collimationY: 0,
+    };
+    const camAp = createCArmCamera(ap, 420, 360);
+
+    sim.fluoroMode = 'dsa';
+    const baseDsaRes = packAngioCapsules(clinicalCase.graph, sim, camAp, bufBaseDsa);
+    sim.fluoroMode = 'roadmap';
+    const baseRmRes = packAngioCapsules(clinicalCase.graph, sim, camAp, bufBaseRm);
+
+    // Inject a localized directional wall bulge contact on a mid-tree arterial node
+    const targetId = clinicalCase.graph.orderedNodeIds[Math.min(20, clinicalCase.graph.orderedNodeIds.length - 1)];
+    const targetNode = clinicalCase.graph.nodes[targetId];
+    const restPositions = new Float32Array(clinicalCase.graph.orderedNodeIds.length * 3);
+    for (let i = 0; i < clinicalCase.graph.orderedNodeIds.length; i++) {
+      const p = clinicalCase.graph.nodes[clinicalCase.graph.orderedNodeIds[i]].position;
+      restPositions[i * 3] = p.x;
+      restPositions[i * 3 + 1] = p.y;
+      restPositions[i * 3 + 2] = p.z;
+    }
+    sim.deformation = {
+      positions: restPositions,
+      wallStrain: new Float32Array(clinicalCase.graph.orderedNodeIds.length),
+      cardiacPhase: 0,
+      cardiacFlowFactor: 1,
+      maxShiftMm: 0.4,
+      straighteningMm: 0.2,
+      wasmActive: false,
+      maxWallBulgeMm: 0.85,
+      wallContacts: [
+        {
+          position: { ...targetNode.position },
+          normal: { x: 1, y: 0, z: 0 },
+          bulgeMm: 0.85,
+          radiusOfInfluenceMm: 9.0,
+          strain: 0.72,
+          nodeId: targetId,
+          deviceId: 'microwire',
+        },
+      ],
+    };
+
+    sim.fluoroMode = 'dsa';
+    const bulgeDsaRes = packAngioCapsules(clinicalCase.graph, sim, camAp, bufBulgeDsa);
+    expect(bulgeDsaRes.arterialCount).toBe(baseDsaRes.arterialCount);
+
+    let expandedDsaEdges = 0;
+    let shiftedDsaEdges = 0;
+    for (let k = 0; k < bulgeDsaRes.arterialCount; k++) {
+      const o = k * CAPSULE_STRIDE_FLOATS;
+      for (let j = 0; j < CAPSULE_STRIDE_FLOATS; j++) {
+        expect(Number.isFinite(bufBulgeDsa[o + j])).toBe(true);
+      }
+      if (bufBulgeDsa[o + 3] > bufBaseDsa[o + 3] + 0.05 || bufBulgeDsa[o + 7] > bufBaseDsa[o + 7] + 0.05) {
+        expandedDsaEdges++;
+      }
+      if (bufBulgeDsa[o] > bufBaseDsa[o] + 0.05 || bufBulgeDsa[o + 4] > bufBaseDsa[o + 4] + 0.05) {
+        shiftedDsaEdges++;
+      }
+    }
+    expect(expandedDsaEdges).toBeGreaterThanOrEqual(2);
+    expect(shiftedDsaEdges).toBeGreaterThanOrEqual(2);
+
+    // Also verify 3D Roadmap silhouettes gently tent outward with finite coordinates
+    sim.fluoroMode = 'roadmap';
+    const bulgeRmRes = packAngioCapsules(clinicalCase.graph, sim, camAp, bufBulgeRm);
+    expect(bulgeRmRes.roadmapCount).toBe(baseRmRes.roadmapCount);
+    let expandedRmEdges = 0;
+    for (let k = 0; k < bulgeRmRes.count; k++) {
+      const o = k * CAPSULE_STRIDE_FLOATS;
+      for (let j = 0; j < CAPSULE_STRIDE_FLOATS; j++) {
+        expect(Number.isFinite(bufBulgeRm[o + j])).toBe(true);
+      }
+      if (bufBulgeRm[o + 11] > 0.01 && (bufBulgeRm[o + 3] > bufBaseRm[o + 3] + 0.05 || bufBulgeRm[o + 7] > bufBaseRm[o + 7] + 0.05)) {
+        expandedRmEdges++;
+      }
+    }
+    expect(expandedRmEdges).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('webglAngioRenderer — graceful fallback without WebGL2', () => {

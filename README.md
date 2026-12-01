@@ -20,7 +20,7 @@ Medical-grade, browser-based **acute ischemic stroke mechanical thrombectomy sim
 | :--- | :--- |
 | **Real Patient Data & Pre-Op Planner** | Real anonymized **TopCoW 2024** head CTA (`#004`, `#003`) & 3T TOF-MRA (`#008`) scans + 4 synthetic cases; synchronized 3-plane MPR; automatic **Pre-Op Anatomy Intelligence** (Arch Type, Siphon Grade, Caliber, Optimal Plane A Working Angle); click-to-place clot; live `.nii.gz` & `.dcm` DICOM importer |
 | **WebGL2 Polychromatic X-Ray, `3D ROADMAP` & `DynaCT`** | 3-pass GPU pipeline: cached 3D skull raymarch + instanced `GL_FUNC_ADD` optical-depth FBO + 6-bin NIST spectral Beer-Lambert compositor (`33.17 keV` I / `78.39 keV` Pt K-edges, bone beam-hardening, dipole DSA ghosts, CsI grain, live vasospasm constriction & SAH extravasation) + angle-tracking **`3D ROADMAP`**, **200° `3DRA` Spin**, and **Table-Side *syngo DynaCT*** brain-window hemorrhage check |
-| **Rust/WASM Physics, Complications & 3D Micro-CFD** | Compiled `neurovist_physics` WASM (`150.9 kB`): XPBD deformable arteries, Ford 2005 pulsatility, **Solumbra Active Push-and-Fluff (`+35%`)**, sharp-bend shear-off, **Cyclic `2 Hz`** porous clot ingestion, **512-tracer 3D micro-CFD wake** with **35° rotating bevel**, **ophthalmic ledge snag**, **mechanical vasospasm + IA Verapamil**, and **vessel perforation + SAH extravasation + Cushing reflex + BGC balloon tamponade** |
+| **Rust/WASM Physics, Wire Biomechanics & 3D Micro-CFD** | Compiled `neurovist_physics` WASM (`150.9 kB`): XPBD deformable arteries, **endoluminal wire & elastic J-tip knuckle deflection (zero wall escape)** with **Holzapfel directional wall tenting/bulging & lateral vessel shift**, smooth **16-sided Fresnel glass 3D Vascular Twin (`FLOW` toggle)**, Ford 2005 pulsatility, **Solumbra Active Push-and-Fluff (`+35%`)**, **Cyclic `2 Hz`** porous clot ingestion, **512-tracer 3D micro-CFD wake** with **35° bevel**, ophthalmic ledge, vasospasm + IA Verapamil, and perforation + SAH tamponade |
 | **Perfusion, ALARA Dose & Assessment** | Docked **DSA Cine Replay** scrubber; Siemens ***syngo iFlow*** color-coded TTP + clickable dual-ROI TDC/CCT; **ALARA `18×9` Cranial Peak Skin-Dose (`PSD`) Heatmap**; procedural WebAudio cath-lab & Cushing crisis soundscape; **Fellowship Blind Exam Mode**; **Case Debrief** (`Force & Ghost` attending band, **Export PDF** & **DICOM-SR JSON**) |
 | **Hospital Console & DIY USB Rig** | Matte Siemens *ARTIS icono* / Philips *Azurion* inspired UI with strict progressive disclosure (zero clutter at `1440×900` and `1280×800`) + Chrome/Edge **WebSerial** bridge for low-cost DIY USB catheter training rigs |
 
@@ -42,7 +42,7 @@ npm run dev
 
 ### Test & Production Build
 ```bash
-# TypeScript & Physics/Imaging Unit Tests (63 tests across 7 suites)
+# TypeScript & Physics/Imaging Unit Tests (65 tests across 7 suites)
 npm test
 
 # Rust Physics Unit Tests (10 tests)

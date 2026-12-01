@@ -18,6 +18,7 @@ import {
 import {
   advanceActiveDevice,
   deployOrRetractStentriever,
+  evalDirectionalWallBulgeMm,
   infuseIntraArterialVerapamil,
   rotateActiveDeviceTorque,
   setActiveDevice,
@@ -1306,5 +1307,309 @@ describe('NeuroVIST v2 Rust/WASM Endovascular Physics, Hemodynamics & Thrombecto
     // Bleed volume added during 5.5s tamponade should be dramatically damped (< 0.65 mL vs ~3.0 mL unarrested!)
     expect(perfState.perforation!.extravasationMl - bleedAtInflate).toBeLessThan(0.65);
     expect(perfState.metrics.warnings.some((w) => w.code === 'PERFORATION_SEALED')).toBe(true);
+  });
+
+  it('v9 endoluminal wire biomechanics: mathematical zero wall escape across 360° & all zones (synthetic + TopCoW), compliant wall tenting + lateral shift vs rigid petrous, and elastic recoil', async () => {
+    await initPhysicsWasm();
+
+    // Helper: computes exact minimum radial distance from any 3D point `pt` to the live deformed vascular centerline
+    // and returns the closest centerline point, unit radial direction, and interpolated live vessel radius.
+    const measureDistanceToLiveCenterline = (
+      graph: VascularGraph,
+      deformedPos: Float32Array,
+      pt: { x: number; y: number; z: number }
+    ): {
+      distMm: number;
+      closestCenter: { x: number; y: number; z: number };
+      radialDir: { x: number; y: number; z: number };
+      radiusMm: number;
+    } => {
+      const idxMap = new Map<string, number>();
+      for (let i = 0; i < graph.orderedNodeIds.length; i++) {
+        idxMap.set(graph.orderedNodeIds[i], i);
+      }
+      let bestDist2 = Infinity;
+      let bestCenter = { x: 0, y: 0, z: 0 };
+      let bestRadius = 1.0;
+
+      for (let i = 0; i < graph.orderedNodeIds.length; i++) {
+        const id = graph.orderedNodeIds[i];
+        const node = graph.nodes[id];
+        const pId = node.parentId;
+        if (!pId || !graph.nodes[pId]) continue;
+        const pi = idxMap.get(pId);
+        if (pi === undefined) continue;
+
+        const ax = deformedPos[pi * 3];
+        const ay = deformedPos[pi * 3 + 1];
+        const az = deformedPos[pi * 3 + 2];
+        const bx = deformedPos[i * 3];
+        const by = deformedPos[i * 3 + 1];
+        const bz = deformedPos[i * 3 + 2];
+        const abx = bx - ax;
+        const aby = by - ay;
+        const abz = bz - az;
+        const abLen2 = abx * abx + aby * aby + abz * abz;
+        const t =
+          abLen2 > 1e-8
+            ? Math.max(
+                0,
+                Math.min(1, ((pt.x - ax) * abx + (pt.y - ay) * aby + (pt.z - az) * abz) / abLen2)
+              )
+            : 0;
+        const cx = ax + abx * t;
+        const cy = ay + aby * t;
+        const cz = az + abz * t;
+        const dx = pt.x - cx;
+        const dy = pt.y - cy;
+        const dz = pt.z - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestDist2) {
+          bestDist2 = d2;
+          bestCenter = { x: cx, y: cy, z: cz };
+          bestRadius = graph.nodes[pId].radius * (1 - t) + node.radius * t;
+        }
+      }
+
+      const distMm = Math.sqrt(bestDist2);
+      const radialDir =
+        distMm > 1e-5
+          ? {
+              x: (pt.x - bestCenter.x) / distMm,
+              y: (pt.y - bestCenter.y) / distMm,
+              z: (pt.z - bestCenter.z) / distMm,
+            }
+          : { x: 1, y: 0, z: 0 };
+      return { distMm, closestCenter: bestCenter, radialDir, radiusMm: bestRadius };
+    };
+
+    const assertZeroWallEscapeAcross360 = (
+      baseState: SimulationState,
+      graph: VascularGraph,
+      label: string
+    ) => {
+      for (let deg = 0; deg < 360; deg += 30) {
+        let s = rotateActiveDeviceTorque(
+          baseState,
+          graph,
+          deg - baseState.coaxial.devices.microwire.torqueDeg
+        );
+        // Step physics with gentle forward pressure to exercise live wall tenting + folding
+        for (let k = 0; k < 4; k++) {
+          s = stepSimulationPhysics(s, graph, 0.04, {
+            ...IDLE_INPUTS,
+            advanceSpeedMmPerSec: k < 2 ? 4.0 : 0,
+          });
+        }
+        const wire = s.coaxial.devices.microwire;
+        const defPos = s.deformation!.positions;
+        const contacts = s.deformation!.wallContacts;
+        expect(wire.jTipPoints?.length, `${label} @${deg}° missing jTipPoints`).toBe(10);
+
+        // Verify 0.000 mm seam between wire shaft tip and jTipPoints[0]
+        const j0 = wire.jTipPoints![0];
+        expect(
+          Math.hypot(j0.x - wire.tipPosition.x, j0.y - wire.tipPosition.y, j0.z - wire.tipPosition.z)
+        ).toBeLessThan(1e-3);
+
+        // Check EVERY point in microwire.curvePoints AND microwire.jTipPoints!
+        const allPts = [
+          ...wire.curvePoints.map((p) => p.position),
+          ...wire.jTipPoints!,
+        ];
+        for (let idx = 0; idx < allPts.length; idx++) {
+          const pt = allPts[idx];
+          const m = measureDistanceToLiveCenterline(graph, defPos, pt);
+          const dirBulge = evalDirectionalWallBulgeMm(m.closestCenter, m.radialDir, contacts);
+          const allowed = Math.max(0.06, m.radiusMm + dirBulge - 0.22) + 0.05;
+          expect(
+            m.distMm,
+            `${label} @${deg}° pt[${idx}] escaped lumen: dist=${m.distMm.toFixed(3)} mm > allowed=${allowed.toFixed(3)} mm (r=${m.radiusMm.toFixed(2)}, bulge=${dirBulge.toFixed(2)})`
+          ).toBeLessThanOrEqual(allowed);
+        }
+      }
+    };
+
+    const advanceWireToArc = (
+      initial: SimulationState,
+      graph: VascularGraph,
+      targetPath: string[],
+      targetArcMm: number
+    ): SimulationState => {
+      let s = initial;
+      let guard = 0;
+      while (s.coaxial.devices.microwire.insertionMm < targetArcMm && guard < 450) {
+        const wire = s.coaxial.devices.microwire;
+        for (let i = 0; i < targetPath.length - 1; i++) {
+          const node = graph.nodes[targetPath[i]];
+          const distAhead = node.arcLengthFromRoot - wire.insertionMm;
+          if (distAhead >= -0.5 && distAhead <= 10 && node.childrenIds.length >= 2) {
+            const opt = computeOptimalTorqueForBranch(graph, node, targetPath[i + 1]);
+            s = rotateActiveDeviceTorque(s, graph, opt - wire.torqueDeg);
+            break;
+          }
+        }
+        s = advanceActiveDevice(s, graph, 2.0, 0.05);
+        guard++;
+      }
+      return s;
+    };
+
+    // 1. Synthetic R-M1 (Cervical, Petrous, Cavernous Siphon, Supraclinoid, M1)
+    const rm1 = getBuiltInCaseById('rm1');
+    const rm1Path = getPathFromRoot(rm1.graph, rm1.initialClotNodeId);
+    const rm1Init = createInitialSimulationState(rm1);
+
+    // 1a. Cervical ICA: zero escape across all 360°
+    assertZeroWallEscapeAcross360(rm1Init, rm1.graph, 'rm1-cervical');
+
+    // 1b. Cavernous siphon & M1: zero escape across all 360°
+    const siphonNode = rm1Path
+      .map((id) => rm1.graph.nodes[id])
+      .find((n) => /cavernous|siphon/i.test(n.segmentName));
+    expect(siphonNode).toBeDefined();
+    const atSiphon = advanceWireToArc(rm1Init, rm1.graph, rm1Path, siphonNode!.arcLengthFromRoot);
+    assertZeroWallEscapeAcross360(atSiphon, rm1.graph, 'rm1-siphon');
+
+    const m1Node = rm1Path
+      .map((id) => rm1.graph.nodes[id])
+      .find((n) => /\bM1\b/i.test(n.segmentName));
+    expect(m1Node).toBeDefined();
+    const atM1 = advanceWireToArc(rm1Init, rm1.graph, rm1Path, m1Node!.arcLengthFromRoot);
+    assertZeroWallEscapeAcross360(atM1, rm1.graph, 'rm1-m1');
+
+    // 1c. Tight M2 bend (`lm2_tortuous`): zero escape across all 360°
+    const lm2 = getBuiltInCaseById('lm2_tortuous');
+    const lm2Path = getPathFromRoot(lm2.graph, lm2.initialClotNodeId);
+    const lm2M2Node = lm2Path
+      .map((id) => lm2.graph.nodes[id])
+      .find((n) => /\bM2\b/i.test(n.segmentName));
+    expect(lm2M2Node).toBeDefined();
+    const atM2 = advanceWireToArc(
+      createInitialSimulationState(lm2),
+      lm2.graph,
+      lm2Path,
+      lm2M2Node!.arcLengthFromRoot
+    );
+    assertZeroWallEscapeAcross360(atM2, lm2.graph, 'lm2-m2');
+
+    // 1d. Real clinical TopCoW CTA #004: zero escape across all 360° near intracranial occlusion
+    const topcow004 = loadRealTopCoWCase(REAL_CASE_SUMMARIES[0].id);
+    const tcPath = getPathFromRoot(topcow004.graph, topcow004.initialClotNodeId);
+    const tcClotArc = topcow004.graph.nodes[topcow004.initialClotNodeId].arcLengthFromRoot;
+    const atTcM1 = advanceWireToArc(
+      createInitialSimulationState(topcow004),
+      topcow004.graph,
+      tcPath,
+      Math.max(20, tcClotArc - 6)
+    );
+    assertZeroWallEscapeAcross360(atTcM1, topcow004.graph, 'topcow004-m1');
+
+    // 2. Compliant Supraclinoid/M1 Wall Tenting (> 0.15 mm) + Whole-Vessel Lateral Shift (> 0.25 mm)
+    //    vs Rigid Bony Petrous Canal (bulge < 0.10 mm, shift < 0.20 mm) & Clean Elastic Recoil!
+    let m1Push = createInitialSimulationState(rm1);
+    m1Push = advanceWireToArc(m1Push, rm1.graph, rm1Path, m1Node!.arcLengthFromRoot - 2);
+    // Find the torque angle producing strongest outer-wall press
+    let peakPressDeg = 0;
+    let peakContact = 0;
+    for (let deg = 0; deg < 360; deg += 30) {
+      const probe = rotateActiveDeviceTorque(
+        m1Push,
+        rm1.graph,
+        deg - m1Push.coaxial.devices.microwire.torqueDeg
+      );
+      if ((probe.coaxial.devices.microwire.jTipWallContact ?? 0) > peakContact) {
+        peakContact = probe.coaxial.devices.microwire.jTipWallContact ?? 0;
+        peakPressDeg = deg;
+      }
+    }
+    m1Push = rotateActiveDeviceTorque(
+      m1Push,
+      rm1.graph,
+      peakPressDeg - m1Push.coaxial.devices.microwire.torqueDeg
+    );
+
+    const m1Idx = rm1.graph.orderedNodeIds.indexOf(m1Push.coaxial.devices.microwire.tipNodeId);
+    let peakM1Bulge = 0;
+    let peakM1Shift = 0;
+    let sawWireContact = false;
+    for (let k = 0; k < 18; k++) {
+      m1Push = stepSimulationPhysics(m1Push, rm1.graph, 0.04, {
+        ...IDLE_INPUTS,
+        advanceSpeedMmPerSec: k < 8 ? 5.0 : 0.0,
+      });
+      peakM1Bulge = Math.max(peakM1Bulge, m1Push.deformation?.maxWallBulgeMm ?? 0);
+      if ((m1Push.deformation?.wallContacts ?? []).some((c) => c.deviceId === 'microwire')) {
+        sawWireContact = true;
+      }
+      if (m1Idx >= 0) {
+        const rest = rm1.graph.nodes[rm1.graph.orderedNodeIds[m1Idx]].position;
+        const pos = m1Push.deformation!.positions;
+        const shift = Math.hypot(
+          pos[m1Idx * 3] - rest.x,
+          pos[m1Idx * 3 + 1] - rest.y,
+          pos[m1Idx * 3 + 2] - rest.z
+        );
+        peakM1Shift = Math.max(peakM1Shift, shift);
+      }
+    }
+    expect(sawWireContact).toBe(true);
+    expect(peakM1Bulge).toBeGreaterThan(0.15);
+    expect(peakM1Shift).toBeGreaterThan(0.25);
+
+    // 3. Rotating J-tip 180° away + gentle retraction cleanly recoils wall bulge back toward 0!
+    let recoilState = rotateActiveDeviceTorque(m1Push, rm1.graph, 180);
+    for (let k = 0; k < 24; k++) {
+      recoilState = stepSimulationPhysics(recoilState, rm1.graph, 0.04, {
+        ...IDLE_INPUTS,
+        advanceSpeedMmPerSec: k < 6 ? -4.0 : 0,
+      });
+    }
+    const wireBulgeAfterRecoil = (recoilState.deformation?.wallContacts ?? [])
+      .filter((c) => c.deviceId === 'microwire')
+      .reduce((m, c) => Math.max(m, c.bulgeMm), 0);
+    expect(wireBulgeAfterRecoil).toBeLessThan(0.02);
+    expect(recoilState.deformation?.maxWallBulgeMm ?? 0).toBeLessThan(peakM1Bulge * 0.45);
+
+    // 4. Bony Petrous ICA remains rigid: bulge < 0.10 mm & local shift < 0.20 mm!
+    const petrousNode = rm1Path
+      .map((id) => rm1.graph.nodes[id])
+      .find((n) => /petrous/i.test(n.segmentName));
+    expect(petrousNode).toBeDefined();
+    let petrousPush = createInitialSimulationState(rm1);
+    petrousPush = advanceWireToArc(petrousPush, rm1.graph, rm1Path, petrousNode!.arcLengthFromRoot);
+    const petrousIdx = rm1.graph.orderedNodeIds.indexOf(petrousNode!.id);
+    let peakPetrousBulge = 0;
+    let peakPetrousShift = 0;
+    for (let deg = 0; deg < 360; deg += 90) {
+      petrousPush = rotateActiveDeviceTorque(
+        petrousPush,
+        rm1.graph,
+        deg - petrousPush.coaxial.devices.microwire.torqueDeg
+      );
+      for (let k = 0; k < 8; k++) {
+        petrousPush = stepSimulationPhysics(petrousPush, rm1.graph, 0.04, {
+          ...IDLE_INPUTS,
+          advanceSpeedMmPerSec: k < 3 ? 2.5 : 0,
+        });
+        const wireContacts = (petrousPush.deformation?.wallContacts ?? []).filter(
+          (c) => c.deviceId === 'microwire'
+        );
+        for (const c of wireContacts) {
+          peakPetrousBulge = Math.max(peakPetrousBulge, c.bulgeMm);
+        }
+        if (petrousIdx >= 0) {
+          const pos = petrousPush.deformation!.positions;
+          const shift = Math.hypot(
+            pos[petrousIdx * 3] - petrousNode!.position.x,
+            pos[petrousIdx * 3 + 1] - petrousNode!.position.y,
+            pos[petrousIdx * 3 + 2] - petrousNode!.position.z
+          );
+          peakPetrousShift = Math.max(peakPetrousShift, shift);
+        }
+      }
+    }
+    expect(peakPetrousBulge).toBeLessThan(0.1);
+    expect(peakPetrousShift).toBeLessThan(0.2);
   });
 });

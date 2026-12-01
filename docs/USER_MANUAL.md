@@ -53,6 +53,10 @@ Welcome to **NeuroVIST**, a medical-grade browser simulator for **acute ischemic
 
 ![Biplane Angio Suite showing Plane A Frontal, Plane B Lateral, 3D Vascular Twin, top vitals bar, and 4-zone Bedside Console](../public/docs/screenshots/02-native-fluoroscopy.png)
 
+- **Smooth Fresnel Glass 3D Vascular Twin (`FLOW` toggle):** Seamless 16-sided translucent glass arteries with live endoluminal wire tracking (the `0.014″` J-tip elastically deflects along the inner wall, inducing realistic focal arterial wall tenting and whole-segment shift without ever escaping the lumen).
+
+![Macro close-up of smooth Fresnel glass 3D Vascular Twin and endoluminal J-tip microwire](../public/docs/screenshots/18-smooth-3d-twin-wire-biomechanics.png)
+
 - **Top Header Bar:** Active patient/modality badge, live ECG & blood pressure, fluoroscopy time, radiation DAP (`mGy·cm²`), iodine contrast volume (`mL`), live `mTICI`, cath-lab audio toggle, **Controls**, and **End Case**.
 - **Procedure & Layout Toolbar:** 5-step clinical progress strip (`1 Baseline DSA → 5 Control DSA`), viewport layout toggle (**Biplane**, **Biplane + 3D**, **Plane A + 3D**), **Replay DSA**, **Auto Demo**, **Proctor**, **Exam**, and `?`.
 - **4-Zone Bedside Console (Bottom):**

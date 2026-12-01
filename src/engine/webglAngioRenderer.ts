@@ -283,6 +283,8 @@ export interface PackAngioCapsulesResult {
 
 const sharedRefluxScratch = new Float32Array(2048);
 const sharedSpasmScratch = new Float32Array(2048);
+const MAX_PACKED_WALL_CONTACTS = 32;
+const sharedWallContactScratch = new Float32Array(MAX_PACKED_WALL_CONTACTS * 8);
 
 // 8 deterministic 3D golden-angle directions for multi-lobe SAH contrast extravasation plumes
 const SAH_LOBE_DIRS: ReadonlyArray<readonly [number, number, number, number, number]> = [
@@ -459,6 +461,62 @@ export function packAngioCapsules(
     }
   }
 
+  // Pack active local wall-tenting contacts (zero per-frame heap allocation)
+  const rawContacts = def?.wallContacts;
+  let wcCount = 0;
+  if (rawContacts && rawContacts.length > 0) {
+    for (let k = 0; k < rawContacts.length && wcCount < MAX_PACKED_WALL_CONTACTS; k++) {
+      const wc = rawContacts[k];
+      if (!wc || !(wc.bulgeMm > 0.01) || !(wc.radiusOfInfluenceMm > 0.2)) continue;
+      const p = wc.position;
+      const nr = wc.normal;
+      if (!p || !nr || !Number.isFinite(p.x) || !Number.isFinite(nr.x)) continue;
+      const nl = Math.hypot(nr.x, nr.y, nr.z);
+      if (nl < 1e-4) continue;
+      const o = wcCount * 8;
+      sharedWallContactScratch[o] = p.x;
+      sharedWallContactScratch[o + 1] = p.y;
+      sharedWallContactScratch[o + 2] = p.z;
+      sharedWallContactScratch[o + 3] = nr.x / nl;
+      sharedWallContactScratch[o + 4] = nr.y / nl;
+      sharedWallContactScratch[o + 5] = nr.z / nl;
+      sharedWallContactScratch[o + 6] = wc.bulgeMm;
+      sharedWallContactScratch[o + 7] = wc.radiusOfInfluenceMm;
+      wcCount++;
+    }
+  }
+
+  // Reusable 4-float endpoint output scratch for wall-contact offset + radial tenting
+  let outX = 0;
+  let outY = 0;
+  let outZ = 0;
+  let outR = 0;
+  const applyWallContacts = (x: number, y: number, z: number, r: number): void => {
+    outX = x;
+    outY = y;
+    outZ = z;
+    outR = r;
+    if (wcCount === 0) return;
+    for (let k = 0; k < wcCount; k++) {
+      const o = k * 8;
+      const rInf = sharedWallContactScratch[o + 7];
+      const dx = x - sharedWallContactScratch[o];
+      const dy = y - sharedWallContactScratch[o + 1];
+      const dz = z - sharedWallContactScratch[o + 2];
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq >= rInf * rInf) continue;
+      const u = 1 - Math.sqrt(distSq) / rInf;
+      const sm = u * u * (3 - 2 * u);
+      const w = sm * sm;
+      if (w < 1e-4) continue;
+      const b = sharedWallContactScratch[o + 6] * w;
+      outX += sharedWallContactScratch[o + 3] * (b * 0.45);
+      outY += sharedWallContactScratch[o + 4] * (b * 0.45);
+      outZ += sharedWallContactScratch[o + 5] * (b * 0.45);
+      outR += b * 0.55;
+    }
+  };
+
   // 1. Live deformed arterial segments (Channel R)
   for (let i = 0; i < n; i++) {
     const p = topo.parent[i];
@@ -468,15 +526,27 @@ export function packAngioCapsules(
     if (cCore <= 0.018 && cWall <= 0.018) continue;
 
     const org = (topo.organicVar[i] + topo.organicVar[p]) * 0.5;
-    const x0 = defPos ? defPos[p * 3] : topo.baseX[p];
-    const y0 = defPos ? defPos[p * 3 + 1] : topo.baseY[p];
-    const z0 = defPos ? defPos[p * 3 + 2] : topo.baseZ[p];
-    const x1 = defPos ? defPos[i * 3] : topo.baseX[i];
-    const y1 = defPos ? defPos[i * 3 + 1] : topo.baseY[i];
-    const z1 = defPos ? defPos[i * 3 + 2] : topo.baseZ[i];
+    let x0 = defPos ? defPos[p * 3] : topo.baseX[p];
+    let y0 = defPos ? defPos[p * 3 + 1] : topo.baseY[p];
+    let z0 = defPos ? defPos[p * 3 + 2] : topo.baseZ[p];
+    let x1 = defPos ? defPos[i * 3] : topo.baseX[i];
+    let y1 = defPos ? defPos[i * 3 + 1] : topo.baseY[i];
+    let z1 = defPos ? defPos[i * 3 + 2] : topo.baseZ[i];
 
-    const r0 = Math.max(0.18, topo.radius[p] * pulseScale * (hasSpasm ? spasmBuf[p] : 1));
-    const r1 = Math.max(0.18, topo.radius[i] * pulseScale * (hasSpasm ? spasmBuf[i] : 1));
+    let r0 = Math.max(0.18, topo.radius[p] * pulseScale * (hasSpasm ? spasmBuf[p] : 1));
+    let r1 = Math.max(0.18, topo.radius[i] * pulseScale * (hasSpasm ? spasmBuf[i] : 1));
+    if (wcCount > 0) {
+      applyWallContacts(x0, y0, z0, r0);
+      x0 = outX;
+      y0 = outY;
+      z0 = outZ;
+      r0 = outR;
+      applyWallContacts(x1, y1, z1, r1);
+      x1 = outX;
+      y1 = outY;
+      z1 = outZ;
+      r1 = outR;
+    }
 
     // Cap bitmask: bit 0 = start cap (root), bit 1 = end cap (leaf tip)
     const capMask = (topo.parent[p] < 0 ? 1 : 0) + (topo.childCount[i] === 0 ? 2 : 0);
@@ -550,7 +620,7 @@ export function packAngioCapsules(
     }
   }
 
-  // 2. Live Angle-Tracking 3D Roadmap (Channel A — anchored on BASELINE 3D anatomy + live vasospasm!)
+  // 2. Live Angle-Tracking 3D Roadmap (Channel A — anchored on BASELINE 3D anatomy + live vasospasm & wall tenting!)
   if (mode === 'roadmap') {
     const rmSrc = contrast.roadmapCaptured
       ? contrast.roadmapConcentrations
@@ -561,16 +631,34 @@ export function packAngioCapsules(
       const rc = ((rmSrc[topo.ids[i]] ?? 0) + (rmSrc[topo.ids[p]] ?? 0)) * 0.5;
       if (rc <= 0.04) continue;
       const capMask = (topo.parent[p] < 0 ? 1 : 0) + (topo.childCount[i] === 0 ? 2 : 0);
-      const rmR0 = Math.max(0.2, topo.radius[p] * 1.04 * (hasSpasm ? spasmBuf[p] : 1));
-      const rmR1 = Math.max(0.2, topo.radius[i] * 1.04 * (hasSpasm ? spasmBuf[i] : 1));
+      let rx0 = topo.baseX[p];
+      let ry0 = topo.baseY[p];
+      let rz0 = topo.baseZ[p];
+      let rmR0 = Math.max(0.2, topo.radius[p] * 1.04 * (hasSpasm ? spasmBuf[p] : 1));
+      let rx1 = topo.baseX[i];
+      let ry1 = topo.baseY[i];
+      let rz1 = topo.baseZ[i];
+      let rmR1 = Math.max(0.2, topo.radius[i] * 1.04 * (hasSpasm ? spasmBuf[i] : 1));
+      if (wcCount > 0) {
+        applyWallContacts(rx0, ry0, rz0, rmR0);
+        rx0 = outX;
+        ry0 = outY;
+        rz0 = outZ;
+        rmR0 = outR;
+        applyWallContacts(rx1, ry1, rz1, rmR1);
+        rx1 = outX;
+        ry1 = outY;
+        rz1 = outZ;
+        rmR1 = outR;
+      }
       pushInst(
-        topo.baseX[p],
-        topo.baseY[p],
-        topo.baseZ[p],
+        rx0,
+        ry0,
+        rz0,
         rmR0,
-        topo.baseX[i],
-        topo.baseY[i],
-        topo.baseZ[i],
+        rx1,
+        ry1,
+        rz1,
         rmR1,
         0,
         0,

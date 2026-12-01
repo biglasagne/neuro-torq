@@ -1,4 +1,5 @@
 import type {
+  ArterialDeformationState,
   ClinicalCase,
   CoaxialSystemState,
   DeviceCurvePoint,
@@ -12,14 +13,17 @@ import type {
   VasospasmState,
   Vec3,
   VesselNode,
+  WallBulgeContact,
 } from '../types/simulation';
 import {
   clamp,
   collectClotNodes,
   getGraphDescendants,
   getPathFromRoot,
+  getVesselOrthonormalFrame,
   normalizeAngleDeg,
   selectBifurcationChild,
+  shortestAngleDeltaDeg,
   vec3Add,
   vec3Dist,
   vec3Dot,
@@ -31,7 +35,7 @@ import {
 } from './hemodynamics';
 import { stepThrombectomyInteraction } from './thrombectomyEngine';
 import { updateProcedureMetrics } from './metricsEngine';
-import { stepCoupledPhysicsBridge } from './wasmPhysicsBridge';
+import { stepCoupledPhysicsBridge, type WallContactPushInput } from './wasmPhysicsBridge';
 
 export interface SimulationInputs {
   advanceSpeedMmPerSec: number;
@@ -110,8 +114,104 @@ const DEVICE_SPECS: Record<
 };
 
 // ============================================================================
-// Internal Geometry & Path Reconstruction Helpers
+// Internal Geometry, Live Deformed Lumen & v9 Elastic J-Tip Helpers
 // ============================================================================
+
+const R_WIRE_MM = 0.26; // Synchro-2 0.014" (0.18 mm radius) + 0.08 mm endothelial clearance cushion
+const graphIndexCache = new WeakMap<VascularGraph, Map<string, number>>();
+
+function getGraphNodeIndexMap(graph: VascularGraph): Map<string, number> {
+  let map = graphIndexCache.get(graph);
+  if (!map || map.size !== graph.orderedNodeIds.length) {
+    map = new Map<string, number>();
+    for (let i = 0; i < graph.orderedNodeIds.length; i++) {
+      map.set(graph.orderedNodeIds[i], i);
+    }
+    graphIndexCache.set(graph, map);
+  }
+  return map;
+}
+
+function getLiveNodePosition(
+  graph: VascularGraph,
+  idxMap: Map<string, number>,
+  deformedPositions: Float32Array | undefined,
+  nodeId: string
+): Vec3 {
+  const node = graph.nodes[nodeId];
+  if (!node) return { x: 0, y: 0, z: 0 };
+  if (deformedPositions && deformedPositions.length === graph.orderedNodeIds.length * 3) {
+    const idx = idxMap.get(nodeId);
+    if (idx !== undefined) {
+      return {
+        x: deformedPositions[idx * 3],
+        y: deformedPositions[idx * 3 + 1],
+        z: deformedPositions[idx * 3 + 2],
+      };
+    }
+  }
+  return { ...node.position };
+}
+
+function buildVasospasmRadiusMultipliers(
+  graph: VascularGraph,
+  vasospasm: VasospasmState | undefined
+): Map<string, number> | null {
+  if (!vasospasm?.active || vasospasm.severity <= 0.02 || vasospasm.affectedNodeIds.length === 0) {
+    return null;
+  }
+  const map = new Map<string, number>();
+  const primaryMul = clamp(1 - vasospasm.severity * 0.72, 0.28, 1);
+  const neighborMul = clamp(1 - vasospasm.severity * 0.36, 0.5, 1);
+  for (const id of vasospasm.affectedNodeIds) {
+    map.set(id, primaryMul);
+  }
+  for (const id of vasospasm.affectedNodeIds) {
+    const node = graph.nodes[id];
+    if (!node) continue;
+    if (node.parentId && !map.has(node.parentId)) map.set(node.parentId, neighborMul);
+    for (const cid of node.childrenIds) {
+      if (!map.has(cid)) map.set(cid, neighborMul);
+    }
+  }
+  return map;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Exact directional radial wall bulge evaluator matching `VascularTwin3D.tsx` & `webglAngioRenderer.ts`.
+ */
+export function evalDirectionalWallBulgeMm(
+  pointOnCenterline: Vec3,
+  radialDir: Vec3,
+  wallContacts: WallBulgeContact[] | undefined
+): number {
+  if (!wallContacts || wallContacts.length === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < wallContacts.length; i++) {
+    const c = wallContacts[i];
+    if (c.bulgeMm <= 1e-4) continue;
+    const dist = vec3Dist(pointOnCenterline, c.position);
+    const rInf = Math.max(1.0, c.radiusOfInfluenceMm);
+    if (dist >= rInf) continue;
+    const wSpatial = smoothstep(1, 0, dist / rInf);
+    const align = Math.max(0, vec3Dot(radialDir, c.normal));
+    if (align <= 0) continue;
+    total += c.bulgeMm * (wSpatial * wSpatial) * Math.pow(align, 1.25);
+  }
+  return total;
+}
+
+export interface LiveDeviceGeometryContext {
+  positions?: Float32Array;
+  vasospasm?: VasospasmState;
+  wallContacts?: WallBulgeContact[];
+  deviceId?: DeviceId;
+}
 
 /**
  * Computes monotonic cumulative arc lengths along a node path, aligning with `arcLengthFromRoot`
@@ -140,14 +240,16 @@ function computePathArcs(graph: VascularGraph, pathNodeIds: string[]): number[] 
 
 /**
  * Trims/samples a device along `rawPathNodeIds` to exact `insertionMm` and constructs smooth 3D
- * `curvePoints` with realistic outer-bend eccentricity (carotid siphon wall contact) and optional buckling wave.
+ * `curvePoints` directly on live deformed lumen coordinates (with strict mathematical zero-escape
+ * radial clamping against live vessel radius + directional wall bulge).
  */
 export function buildDeviceGeometry(
   graph: VascularGraph,
   rawPathNodeIds: string[],
   insertionMm: number,
   outerDiameterMm: number,
-  buckling: boolean
+  buckling: boolean,
+  liveCtx?: LiveDeviceGeometryContext
 ): {
   pathNodeIds: string[];
   insertionMm: number;
@@ -157,6 +259,7 @@ export function buildDeviceGeometry(
   curvePoints: DeviceCurvePoint[];
   maxWallContact: number;
   cumulativeTurningRad: number;
+  peakBendContact: WallContactPushInput | null;
 } {
   const validPath = rawPathNodeIds.filter((id) => Boolean(graph.nodes[id]));
   if (validPath.length === 0) {
@@ -172,8 +275,20 @@ export function buildDeviceGeometry(
         : [],
       maxWallContact: 0,
       cumulativeTurningRad: 0,
+      peakBendContact: null,
     };
   }
+
+  const idxMap = getGraphNodeIndexMap(graph);
+  const livePos = liveCtx?.positions;
+  const spasmMulMap = buildVasospasmRadiusMultipliers(graph, liveCtx?.vasospasm);
+  const wallContacts = liveCtx?.wallContacts;
+
+  const nodePos = (id: string): Vec3 => getLiveNodePosition(graph, idxMap, livePos, id);
+  const nodeRad = (id: string): number => {
+    const r = graph.nodes[id]?.radius ?? 1.0;
+    return spasmMulMap ? r * (spasmMulMap.get(id) ?? 1) : r;
+  };
 
   const arcs = computePathArcs(graph, validPath);
   const minArc = arcs[0];
@@ -199,7 +314,7 @@ export function buildDeviceGeometry(
     trimmedPath = [validPath[0]];
     tipNodeId = validPath[0];
     tipSubT = 0;
-    tipPosition = { ...graph.nodes[tipNodeId].position };
+    tipPosition = nodePos(tipNodeId);
   } else {
     const a0 = arcs[segIdx];
     const a1 = arcs[segIdx + 1];
@@ -210,25 +325,21 @@ export function buildDeviceGeometry(
       trimmedPath = validPath.slice(0, segIdx + 2);
       tipNodeId = validPath[segIdx + 1];
       tipSubT = 0;
-      tipPosition = { ...graph.nodes[tipNodeId].position };
+      tipPosition = nodePos(tipNodeId);
     } else if (t <= 0.001) {
       trimmedPath = validPath.slice(0, segIdx + 1);
       tipNodeId = validPath[segIdx];
       tipSubT = 0;
-      tipPosition = { ...graph.nodes[tipNodeId].position };
+      tipPosition = nodePos(tipNodeId);
     } else {
       trimmedPath = validPath.slice(0, segIdx + 2);
       tipNodeId = validPath[segIdx];
       tipSubT = t;
-      tipPosition = vec3Lerp(
-        graph.nodes[validPath[segIdx]].position,
-        graph.nodes[validPath[segIdx + 1]].position,
-        t
-      );
+      tipPosition = vec3Lerp(nodePos(validPath[segIdx]), nodePos(validPath[segIdx + 1]), t);
     }
   }
 
-  // Assemble raw centerline stations from root up to tipPosition
+  // Assemble live deformed centerline stations from root up to tipPosition
   interface Station {
     pos: Vec3;
     nodeId: string;
@@ -241,11 +352,12 @@ export function buildDeviceGeometry(
   const stations: Station[] = [];
   const fullNodesCount = tipSubT > 0 ? trimmedPath.length - 1 : trimmedPath.length;
   for (let i = 0; i < fullNodesCount; i++) {
-    const n = graph.nodes[trimmedPath[i]];
+    const id = trimmedPath[i];
+    const n = graph.nodes[id];
     stations.push({
-      pos: n.position,
-      nodeId: n.id,
-      radius: n.radius,
+      pos: nodePos(id),
+      nodeId: id,
+      radius: nodeRad(id),
       arc: arcs[i],
       calcification: n.calcification ?? 0,
       curvature: n.curvature,
@@ -253,27 +365,48 @@ export function buildDeviceGeometry(
   }
 
   if (tipSubT > 0) {
-    const nA = graph.nodes[trimmedPath[trimmedPath.length - 2]];
-    const nB = graph.nodes[trimmedPath[trimmedPath.length - 1]];
+    const idA = trimmedPath[trimmedPath.length - 2];
+    const idB = trimmedPath[trimmedPath.length - 1];
+    const nA = graph.nodes[idA];
+    const nB = graph.nodes[idB];
+    const rA = nodeRad(idA);
+    const rB = nodeRad(idB);
     stations.push({
       pos: tipPosition,
-      nodeId: tipSubT >= 0.5 ? nB.id : nA.id,
-      radius: nA.radius + (nB.radius - nA.radius) * tipSubT,
+      nodeId: tipSubT >= 0.5 ? idB : idA,
+      radius: rA + (rB - rA) * tipSubT,
       arc: clampedIns,
       calcification: (nA.calcification ?? 0) * (1 - tipSubT) + (nB.calcification ?? 0) * tipSubT,
       curvature: nA.curvature * (1 - tipSubT) + nB.curvature * tipSubT,
     });
   }
 
-  // Compute outer-curve offset & Capstan turning angle
+  // Compute strictly lumen-clamped outer-curve eccentricity, Capstan turning angle & peak bend contact
   const curvePoints: DeviceCurvePoint[] = [];
   let maxWallContact = 0;
   let cumulativeTurningRad = 0;
+  let peakBendContact: WallContactPushInput | null = null;
+  let peakBendDemand = 0;
 
   for (let i = 0; i < stations.length; i++) {
     const st = stations[i];
-    let pos = { ...st.pos };
+    let latVec: Vec3 = { x: 0, y: 0, z: 0 };
     let wallContact = clamp((outerDiameterMm / Math.max(0.3, st.radius * 2)) * 0.45, 0, 1);
+
+    const rDevEff =
+      liveCtx?.deviceId === 'microwire'
+        ? R_WIRE_MM
+        : Math.min(outerDiameterMm * 0.5, st.radius * 0.78);
+
+    // Local centerline tangent for strict orthogonal radial projection
+    const tLocal =
+      i > 0 && i < stations.length - 1
+        ? vec3Norm(vec3Sub(stations[i + 1].pos, stations[i - 1].pos))
+        : i > 0
+          ? vec3Norm(vec3Sub(st.pos, stations[i - 1].pos))
+          : stations.length > 1
+            ? vec3Norm(vec3Sub(stations[1].pos, st.pos))
+            : graph.nodes[st.nodeId]?.tangent ?? { x: 0, y: 0, z: 1 };
 
     if (i > 0 && i < stations.length - 1) {
       const tIn = vec3Norm(vec3Sub(st.pos, stations[i - 1].pos));
@@ -287,16 +420,44 @@ export function buildDeviceGeometry(
       const bendMag = vec3Len(outerRaw);
       if (bendMag > 0.015) {
         const outerDir = vec3Scale(outerRaw, 1 / bendMag);
-        const clearance = Math.max(0, st.radius - outerDiameterMm * 0.48);
+        const clearance = Math.max(0.02, st.radius - rDevEff);
         const stiffnessGain = 1.15 + outerDiameterMm * 0.55;
         const eccentricFrac = clamp(bendMag * stiffnessGain + st.curvature * 1.4, 0, 0.85);
         const offsetMm = clearance * eccentricFrac * 0.72;
-        pos = vec3Add(pos, vec3Scale(outerDir, offsetMm));
+        latVec = vec3Add(latVec, vec3Scale(outerDir, offsetMm));
         wallContact = clamp(
           Math.max(wallContact, eccentricFrac * 0.85 + st.calcification * 0.35),
           0,
           1
         );
+
+        // Emit subtle outer-bend catheter contact for stiff catheters at tight bends
+        if (
+          liveCtx?.deviceId &&
+          (liveCtx.deviceId === 'aspiration' || liveCtx.deviceId === 'microcatheter') &&
+          wallContact > 0.72 &&
+          bendMag > 0.12
+        ) {
+          const demand = (wallContact - 0.62) * (liveCtx.deviceId === 'aspiration' ? 1.15 : 0.65);
+          if (demand > peakBendDemand) {
+            peakBendDemand = demand;
+            const orthOuter = vec3Norm(
+              vec3Sub(outerDir, vec3Scale(tLocal, vec3Dot(outerDir, tLocal))),
+              outerDir
+            );
+            peakBendContact = {
+              deviceId: liveCtx.deviceId,
+              nodeId: st.nodeId,
+              position: { ...st.pos },
+              normal: orthOuter,
+              bulgeDemandMm: demand,
+              advanceSpeedMmPerSec: 0,
+              radiusMm: st.radius,
+              radiusOfInfluenceMm: clamp(st.radius * 3.6, 5.0, 8.5),
+              allowLateralShift: false,
+            };
+          }
+        }
       }
 
       // Subtle visible sinusoidal lateral prolapse wave near distal 16 mm when buckling
@@ -308,9 +469,26 @@ export function buildDeviceGeometry(
             : { x: 0, y: -tIn.z, z: tIn.y }
         );
         const wave = Math.sin(st.arc * 1.1) * Math.min(0.9, st.radius * 0.45) * distalFrac;
-        pos = vec3Add(pos, vec3Scale(sideDir, wave));
+        latVec = vec3Add(latVec, vec3Scale(sideDir, wave));
         wallContact = Math.max(wallContact, 0.75 + 0.25 * distalFrac);
       }
+    } else if (i === stations.length - 1 && stations.length >= 3) {
+      // Carry smooth proximal outer-bend eccentricity seamlessly to the distal shaft tip
+      const prevPt = curvePoints[curvePoints.length - 1];
+      const prevOff = vec3Sub(prevPt.position, stations[i - 1].pos);
+      latVec = vec3Scale(prevOff, 0.82);
+    }
+
+    // Strictly orthogonalize lateral offset against local centerline tangent & clamp inside live lumen!
+    latVec = vec3Sub(latVec, vec3Scale(tLocal, vec3Dot(latVec, tLocal)));
+    const latLen = vec3Len(latVec);
+    let pos = { ...st.pos };
+    if (latLen > 1e-5) {
+      const latDir = vec3Scale(latVec, 1 / latLen);
+      const dirBulge = evalDirectionalWallBulgeMm(st.pos, latDir, wallContacts);
+      const maxClear = Math.max(0.02, st.radius + dirBulge - rDevEff);
+      const clampedLat = Math.min(latLen, maxClear);
+      pos = vec3Add(st.pos, vec3Scale(latDir, clampedLat));
     }
 
     if (wallContact > maxWallContact) maxWallContact = wallContact;
@@ -323,7 +501,7 @@ export function buildDeviceGeometry(
     });
   }
 
-  // Ensure tipPosition reflects final point accurately
+  // Ensure tipPosition reflects final lumen-clamped point accurately
   if (curvePoints.length > 0) {
     tipPosition = { ...curvePoints[curvePoints.length - 1].position };
   }
@@ -337,6 +515,304 @@ export function buildDeviceGeometry(
     curvePoints,
     maxWallContact,
     cumulativeTurningRad,
+    peakBendContact,
+  };
+}
+
+/**
+ * v9: Single-source-of-truth lumen-constrained elastic J-tip solver for the 0.014" Synchro-2 microwire.
+ * Operates directly on live deformed vessel coordinates + live vasospasm radii + live directional wall
+ * bulge contacts, returning 10 smooth LPS points guaranteed to stay inside the inner arterial endothelium
+ * (`radialDist <= r_live + directionalBulge - R_WIRE_MM`), folding elastically into an atraumatic
+ * protective J-knuckle on wall contact, and outputting the coupled wall-push contact demand.
+ */
+export function solveEndoluminalJTip(
+  graph: VascularGraph,
+  wire: DeviceState,
+  thrombus: ThrombusState,
+  opts?: {
+    deformedPositions?: Float32Array;
+    vasospasm?: VasospasmState;
+    wallContacts?: WallBulgeContact[];
+    perforation?: PerforationState;
+    advanceSpeedMmPerSec?: number;
+    distalTorqueDeg?: number;
+  }
+): {
+  jTipPoints: Vec3[];
+  jTipWallContact: number;
+  jTipDeflection: number;
+  wirePushInput: WallContactPushInput | null;
+} {
+  if (!wire.inserted || wire.pathNodeIds.length === 0) {
+    return { jTipPoints: [], jTipWallContact: 0, jTipDeflection: 0, wirePushInput: null };
+  }
+
+  const idxMap = getGraphNodeIndexMap(graph);
+  const livePos = opts?.deformedPositions;
+  const spasmMulMap = buildVasospasmRadiusMultipliers(graph, opts?.vasospasm);
+  const wallContacts = opts?.wallContacts;
+  const advSpeed = opts?.advanceSpeedMmPerSec ?? 0;
+  const distalTorqueDeg = normalizeAngleDeg(opts?.distalTorqueDeg ?? wire.distalTorqueDeg ?? wire.torqueDeg);
+
+  const nodePos = (id: string): Vec3 => getLiveNodePosition(graph, idxMap, livePos, id);
+  const nodeRad = (id: string): number => {
+    const r = graph.nodes[id]?.radius ?? 1.0;
+    return spasmMulMap ? r * (spasmMulMap.get(id) ?? 1) : r;
+  };
+
+  // 1. Build live deformed centerline polyline extending ~4.4 mm ahead of the wire's distal shaft tip
+  interface CenterStation {
+    pos: Vec3;
+    radius: number;
+    arc: number;
+    nodeId: string;
+  }
+
+  const stations: CenterStation[] = [];
+  const path = wire.pathNodeIds;
+  let startCenter: Vec3;
+  let startRadius: number;
+  let startNodeId: string;
+  let nextForwardNodeId: string | null = null;
+  let prevShaftCenter: Vec3 | null = null;
+
+  if (wire.tipSubT > 0.001 && path.length >= 2) {
+    const idA = path[path.length - 2];
+    const idB = path[path.length - 1];
+    const pA = nodePos(idA);
+    const pB = nodePos(idB);
+    startCenter = vec3Lerp(pA, pB, wire.tipSubT);
+    startRadius = nodeRad(idA) * (1 - wire.tipSubT) + nodeRad(idB) * wire.tipSubT;
+    startNodeId = wire.tipSubT >= 0.5 ? idB : idA;
+    prevShaftCenter = pA;
+    nextForwardNodeId = idB;
+  } else {
+    const tipId = path[path.length - 1];
+    startCenter = nodePos(tipId);
+    startRadius = nodeRad(tipId);
+    startNodeId = tipId;
+    if (path.length >= 2) {
+      prevShaftCenter = nodePos(path[path.length - 2]);
+    }
+    const tipNode = graph.nodes[tipId];
+    if (tipNode && tipNode.childrenIds.length > 0) {
+      if (tipNode.childrenIds.length === 1) {
+        nextForwardNodeId = tipNode.childrenIds[0];
+      } else {
+        const sel = selectBifurcationChild(graph, tipNode, wire.torqueDeg);
+        nextForwardNodeId = sel ? sel.selectedChild.id : tipNode.childrenIds[0];
+      }
+    }
+  }
+
+  stations.push({ pos: startCenter, radius: startRadius, arc: 0, nodeId: startNodeId });
+
+  let accArc = 0;
+  let curId = nextForwardNodeId;
+  let guard = 0;
+  while (curId && accArc < 4.6 && guard < 8) {
+    guard++;
+    const n = graph.nodes[curId];
+    if (!n) break;
+    const p = nodePos(curId);
+    const seg = vec3Dist(stations[stations.length - 1].pos, p);
+    if (seg > 0.05) {
+      accArc += seg;
+      stations.push({ pos: p, radius: nodeRad(curId), arc: accArc, nodeId: curId });
+    }
+    if (n.childrenIds.length === 0) break;
+    if (n.childrenIds.length === 1) {
+      curId = n.childrenIds[0];
+    } else {
+      const sel = selectBifurcationChild(graph, n, wire.torqueDeg);
+      curId = sel ? sel.selectedChild.id : n.childrenIds[0];
+    }
+  }
+
+  const maxForwardArcMm = stations[stations.length - 1].arc;
+  const fallbackTangent =
+    stations.length >= 2 && vec3Dist(stations[1].pos, stations[0].pos) > 0.05
+      ? vec3Norm(vec3Sub(stations[1].pos, stations[0].pos))
+      : prevShaftCenter && vec3Dist(startCenter, prevShaftCenter) > 0.05
+        ? vec3Norm(vec3Sub(startCenter, prevShaftCenter))
+        : graph.nodes[startNodeId]?.tangent ?? { x: 0, y: 0, z: 1 };
+
+  const sampleCenterline = (
+    sMm: number
+  ): { pos: Vec3; radius: number; tangent: Vec3; nodeId: string } => {
+    if (stations.length === 1 || sMm <= 0) {
+      return {
+        pos: stations[0].pos,
+        radius: stations[0].radius,
+        tangent: fallbackTangent,
+        nodeId: stations[0].nodeId,
+      };
+    }
+    const clampedS = clamp(sMm, 0, maxForwardArcMm);
+    let idx = 0;
+    for (let i = 0; i < stations.length - 1; i++) {
+      if (clampedS >= stations[i].arc - 1e-5) idx = i;
+      else break;
+    }
+    const a = stations[idx];
+    const b = stations[Math.min(stations.length - 1, idx + 1)];
+    const span = Math.max(1e-5, b.arc - a.arc);
+    const t = clamp((clampedS - a.arc) / span, 0, 1);
+    return {
+      pos: vec3Lerp(a.pos, b.pos, t),
+      radius: Math.min(a.radius + (b.radius - a.radius) * t, Math.min(a.radius, b.radius) + 0.04),
+      tangent: vec3Norm(vec3Sub(b.pos, a.pos), fallbackTangent),
+      nodeId: t >= 0.5 ? b.nodeId : a.nodeId,
+    };
+  };
+
+  // 2. Compute J-tip radial orientation in exact canonical Bishop frame rotated by distalTorqueDeg
+  const { binormal1: b1, binormal2: b2 } = getVesselOrthonormalFrame(fallbackTangent);
+  const rad = (distalTorqueDeg * Math.PI) / 180;
+  const jDir = vec3Norm(
+    vec3Add(vec3Scale(b1, Math.cos(rad)), vec3Scale(b2, Math.sin(rad))),
+    b1
+  );
+
+  // Exact live radial eccentricity of wire shaft tip relative to live deformed centerline
+  const rawShaftOffset = vec3Sub(wire.tipPosition, startCenter);
+  const shaftOffsetVec = vec3Sub(
+    rawShaftOffset,
+    vec3Scale(fallbackTangent, vec3Dot(rawShaftOffset, fallbackTangent))
+  );
+
+  // Natural shaped Synchro-2 nitinol J-tip sweep:
+  // - Relaxes gently when retracting (axial tension straightens soft nitinol hook -> clean recoil!)
+  // - Presses cleanly into targeted wall when rotating or advancing forward so focal wall tenting is tangible
+  const retractScale = advSpeed < -0.5 ? 0.58 : 1.0;
+  const forwardPushFlare = advSpeed > 0.3 ? clamp(advSpeed / 8, 0, 1.0) * 0.78 : 0;
+  const naturalArcMm = 3.5;
+  const clearStart = Math.max(0.42, startRadius - R_WIRE_MM);
+  const naturalSweepMm = Math.min(1.65, clearStart * 0.92) * retractScale + forwardPushFlare;
+
+  // C1-smooth tangential departure from wire shaft (d/du = 0 at u = 0, zero miter kink!)
+  const jSweepProfile = (u: number): number => {
+    const smoothRamp = u * u * (3 - 2 * u);
+    return clamp((smoothRamp * Math.sin(Math.pow(u, 0.72) * Math.PI * 0.88)) / 0.68, 0, 1);
+  };
+
+  // 3. Evaluate peak endothelial contact penetration demand along the J-tip arc
+  let peakPenMm = 0;
+  let peakCenterPos: Vec3 = startCenter;
+  let peakNormal: Vec3 = jDir;
+  let peakNodeId = startNodeId;
+  let peakRadius = startRadius;
+
+  const NUM_PTS = 10;
+  for (let k = 1; k < NUM_PTS; k++) {
+    const u = k / (NUM_PTS - 1);
+    const sRaw = Math.min(maxForwardArcMm, naturalArcMm * (u * 1.12 - 0.14 * u * u * u));
+    const st = sampleCenterline(sRaw);
+    const jPerpRaw = vec3Sub(jDir, vec3Scale(st.tangent, vec3Dot(jDir, st.tangent)));
+    const jPerp = vec3Len(jPerpRaw) > 1e-4 ? vec3Norm(jPerpRaw) : jDir;
+    const shPerp = vec3Sub(shaftOffsetVec, vec3Scale(st.tangent, vec3Dot(shaftOffsetVec, st.tangent)));
+    const sweepFrac = jSweepProfile(u);
+    const rawLatVec = vec3Add(
+      vec3Scale(shPerp, 1 - 0.25 * u),
+      vec3Scale(jPerp, naturalSweepMm * sweepFrac)
+    );
+    const rawLatLen = vec3Len(rawLatVec);
+    const clearRest = Math.max(0.06, st.radius - R_WIRE_MM);
+    let pen = Math.max(0, rawLatLen - clearRest);
+
+    // Dead-end forward press also induces focal dome tenting
+    if (maxForwardArcMm < 1.2 && advSpeed > 0.5 && k >= NUM_PTS - 2) {
+      pen = Math.max(pen, clamp(advSpeed / 16, 0.2, 0.8));
+    }
+
+    if (pen > peakPenMm) {
+      peakPenMm = pen;
+      peakCenterPos = st.pos;
+      peakNormal = rawLatLen > 1e-4 ? vec3Scale(rawLatVec, 1 / rawLatLen) : jPerp;
+      peakNodeId = st.nodeId;
+      peakRadius = st.radius;
+    }
+  }
+
+  // Amplify contact subtly if pushing against firm active clot face
+  const clotNodeSet = new Set(thrombus.coveredNodeIds);
+  if (
+    advSpeed > 0.5 &&
+    thrombus.status === 'occluding' &&
+    clotNodeSet.has(startNodeId)
+  ) {
+    peakPenMm = Math.max(peakPenMm, 0.28);
+  }
+
+  const jTipWallContact = clamp(peakPenMm / 0.82, 0, 1);
+  const jTipDeflection = clamp(peakPenMm / 0.68, 0, 1);
+
+  // 4. Generate 10 lumen-constrained, elastically deflected J-tip points (0.000 mm shaft seam, ZERO escape!)
+  const unsealedRentHere =
+    Boolean(opts?.perforation?.active && !opts?.perforation?.sealed) &&
+    opts?.perforation?.nodeId === startNodeId;
+
+  const jTipPoints: Vec3[] = [{ ...wire.tipPosition }];
+  for (let k = 1; k < NUM_PTS; k++) {
+    const u = k / (NUM_PTS - 1);
+    // Elastic tangential glide along inner endothelium as protective J-knuckle folds
+    const sFolded = Math.min(
+      maxForwardArcMm,
+      naturalArcMm * (u * (1.08 + 0.14 * jTipDeflection) - 0.14 * u * u * u)
+    );
+    const st = sampleCenterline(sFolded);
+    const jPerpRaw = vec3Sub(jDir, vec3Scale(st.tangent, vec3Dot(jDir, st.tangent)));
+    const jPerp = vec3Len(jPerpRaw) > 1e-4 ? vec3Norm(jPerpRaw) : jDir;
+    const shPerp = vec3Sub(shaftOffsetVec, vec3Scale(st.tangent, vec3Dot(shaftOffsetVec, st.tangent)));
+    const sweepFrac = jSweepProfile(u);
+
+    let latVec = vec3Add(
+      vec3Scale(shPerp, 1 - 0.25 * u),
+      vec3Scale(jPerp, naturalSweepMm * sweepFrac)
+    );
+    // Strictly orthogonal to local centerline tangent
+    latVec = vec3Sub(latVec, vec3Scale(st.tangent, vec3Dot(latVec, st.tangent)));
+    const latLen = vec3Len(latVec);
+
+    if (latLen > 1e-5) {
+      const latDir = vec3Scale(latVec, 1 / latLen);
+      const dirBulge = evalDirectionalWallBulgeMm(st.pos, latDir, wallContacts);
+      let maxAllowed = Math.max(0.05, st.radius + dirBulge - R_WIRE_MM);
+      if (unsealedRentHere && k >= NUM_PTS - 2) {
+        maxAllowed += 0.65;
+      } else if (jTipDeflection > 0.22 && k >= NUM_PTS - 2) {
+        // Protective atraumatic J-knuckle inward curl at distal ball tip so it glides tangent to wall
+        const curlTuck = k === NUM_PTS - 1 ? 0.22 : 0.09;
+        maxAllowed = Math.max(0.05, maxAllowed * (1 - curlTuck * jTipDeflection));
+      }
+      const clampedLat = Math.min(latLen, maxAllowed);
+      latVec = vec3Scale(latDir, clampedLat);
+    }
+
+    jTipPoints.push(vec3Add(st.pos, latVec));
+  }
+
+  const wirePushInput: WallContactPushInput | null =
+    peakPenMm > 0.015
+      ? {
+          deviceId: 'microwire',
+          nodeId: peakNodeId,
+          position: { ...peakCenterPos },
+          normal: { ...peakNormal },
+          bulgeDemandMm: peakPenMm,
+          advanceSpeedMmPerSec: advSpeed,
+          radiusMm: peakRadius,
+          radiusOfInfluenceMm: clamp(peakRadius * 3.8, 4.5, 8.2),
+          allowLateralShift: true,
+        }
+      : null;
+
+  return {
+    jTipPoints,
+    jTipWallContact,
+    jTipDeflection,
+    wirePushInput,
   };
 }
 
@@ -644,8 +1120,8 @@ export function createInitialCoaxialState(clinicalCase: ClinicalCase): CoaxialSy
   const makeDevice = (id: DeviceId, insertionMm: number, inserted: boolean): DeviceState => {
     const spec = DEVICE_SPECS[id];
     const geom = inserted
-      ? buildDeviceGeometry(graph, basePath, insertionMm, spec.outerDiameterMm, false)
-      : buildDeviceGeometry(graph, [graph.rootNodeId], 0, spec.outerDiameterMm, false);
+      ? buildDeviceGeometry(graph, basePath, insertionMm, spec.outerDiameterMm, false, { deviceId: id })
+      : buildDeviceGeometry(graph, [graph.rootNodeId], 0, spec.outerDiameterMm, false, { deviceId: id });
 
     return {
       id,
@@ -661,6 +1137,10 @@ export function createInitialCoaxialState(clinicalCase: ClinicalCase): CoaxialSy
       tipSubT: geom.tipSubT,
       curvePoints: inserted ? geom.curvePoints : [],
       torqueDeg: 0,
+      distalTorqueDeg: 0,
+      jTipPoints: [],
+      jTipWallContact: 0,
+      jTipDeflection: 0,
       inserted,
       tipForceN: inserted ? spec.baseFrictionN : 0,
       buckling: false,
@@ -673,6 +1153,19 @@ export function createInitialCoaxialState(clinicalCase: ClinicalCase): CoaxialSy
     microcatheter: makeDevice('microcatheter', microArc, true),
     microwire: makeDevice('microwire', wireArc, true),
     stentriever: makeDevice('stentriever', 0, false),
+  };
+
+  // Seed initial lumen-constrained 10-point J-tip geometry for Frame 0
+  const initThrombus = createInitialThrombusState(clinicalCase);
+  const initJTip = solveEndoluminalJTip(graph, devices.microwire, initThrombus, {
+    advanceSpeedMmPerSec: 0,
+    distalTorqueDeg: 0,
+  });
+  devices.microwire = {
+    ...devices.microwire,
+    jTipPoints: initJTip.jTipPoints,
+    jTipWallContact: initJTip.jTipWallContact,
+    jTipDeflection: initJTip.jTipDeflection,
   };
 
   const upcomingBifurcation = computeUpcomingBifurcation(graph, devices.microwire);
@@ -727,6 +1220,9 @@ export function setActiveDevice(state: SimulationState, deviceId: DeviceId): Sim
         ...devices.microwire,
         inserted: false,
         curvePoints: [],
+        jTipPoints: [],
+        jTipWallContact: 0,
+        jTipDeflection: 0,
         buckling: false,
         tipForceN: 0,
       };
@@ -971,10 +1467,37 @@ export function rotateActiveDeviceTorque(
   const dev = state.coaxial.devices[targetId];
   if (!dev) return state;
 
-  const updatedDev: DeviceState = {
+  const nextTorqueDeg = normalizeAngleDeg(dev.torqueDeg + deltaDeg);
+  const prevDistal = dev.distalTorqueDeg ?? dev.torqueDeg;
+  // Capstan torsional transmission: crisp immediate response with mild bend lag resolved smoothly per tick
+  const turnProxy = Math.min(4.5, Math.max(0, (dev.pathNodeIds.length - 12) * 0.06));
+  const immediateGain = clamp(0.92 * Math.exp(-0.08 * turnProxy), 0.65, 0.94);
+  const nextDistalTorqueDeg = normalizeAngleDeg(
+    prevDistal + shortestAngleDeltaDeg(prevDistal, nextTorqueDeg) * immediateGain
+  );
+
+  let updatedDev: DeviceState = {
     ...dev,
-    torqueDeg: normalizeAngleDeg(dev.torqueDeg + deltaDeg),
+    torqueDeg: nextTorqueDeg,
+    distalTorqueDeg: nextDistalTorqueDeg,
   };
+
+  if (targetId === 'microwire' && updatedDev.inserted) {
+    const jRes = solveEndoluminalJTip(graph, updatedDev, state.thrombus, {
+      deformedPositions: state.deformation?.positions,
+      vasospasm: state.vasospasm,
+      wallContacts: state.deformation?.wallContacts,
+      perforation: state.perforation,
+      advanceSpeedMmPerSec: 0,
+      distalTorqueDeg: nextDistalTorqueDeg,
+    });
+    updatedDev = {
+      ...updatedDev,
+      jTipPoints: jRes.jTipPoints,
+      jTipWallContact: jRes.jTipWallContact,
+      jTipDeflection: jRes.jTipDeflection,
+    };
+  }
 
   const nextDevices = {
     ...state.coaxial.devices,
@@ -1409,10 +1932,57 @@ function advanceActiveDeviceInternal(
     }
   }
 
-  // Build updated smooth 3D geometry & Capstan turning angle
-  const geom = buildDeviceGeometry(graph, path, targetInsertion, spec.outerDiameterMm, buckling);
+  // Build updated smooth 3D geometry & Capstan turning angle directly on live deformed lumen
+  const liveCtx: LiveDeviceGeometryContext = {
+    positions: state.deformation?.positions,
+    vasospasm: state.vasospasm,
+    wallContacts: state.deformation?.wallContacts,
+    deviceId: activeId,
+  };
+  const geom = buildDeviceGeometry(
+    graph,
+    path,
+    targetInsertion,
+    spec.outerDiameterMm,
+    buckling,
+    liveCtx
+  );
 
-  // Capstan curvature friction + stenotic plaque + thrombus drag force
+  // v9: Evaluate microwire J-tip wall contact for realistic tactile force (+0.6..2.4 N) & gentle springback
+  let jTipPoints = dev.jTipPoints;
+  let jTipWallContact = dev.jTipWallContact ?? 0;
+  let jTipDeflection = dev.jTipDeflection ?? 0;
+  let jTipWallForceN = 0;
+
+  if (activeId === 'microwire') {
+    const probeWire: DeviceState = {
+      ...dev,
+      insertionMm: geom.insertionMm,
+      pathNodeIds: geom.pathNodeIds,
+      tipNodeId: geom.tipNodeId,
+      tipSubT: geom.tipSubT,
+      tipPosition: geom.tipPosition,
+      curvePoints: geom.curvePoints,
+    };
+    const jRes = solveEndoluminalJTip(graph, probeWire, thrombus, {
+      deformedPositions: state.deformation?.positions,
+      vasospasm: state.vasospasm,
+      wallContacts: state.deformation?.wallContacts,
+      perforation: state.perforation,
+      advanceSpeedMmPerSec: deltaMm / dt,
+      distalTorqueDeg: dev.distalTorqueDeg ?? dev.torqueDeg,
+    });
+    jTipPoints = jRes.jTipPoints;
+    jTipWallContact = jRes.jTipWallContact;
+    jTipDeflection = jRes.jTipDeflection;
+    if (jTipWallContact > 0.08 && deltaMm > 0) {
+      jTipWallForceN = 0.6 + jTipWallContact * 1.8;
+    } else if (jTipWallContact > 0.15) {
+      jTipWallForceN = 0.4 + jTipWallContact * 0.9;
+    }
+  }
+
+  // Capstan curvature friction + stenotic plaque + thrombus drag + J-tip wall-contact force
   const tipNode = graph.nodes[geom.tipNodeId];
   const calcResistance = (tipNode?.calcification ?? 0) * 4.2;
   const capstanBase = spec.baseFrictionN * Math.exp(spec.capstanMu * Math.min(geom.cumulativeTurningRad, 6.5));
@@ -1432,7 +2002,7 @@ function advanceActiveDeviceInternal(
   }
 
   const rawForceN = clamp(
-    capstanForce + motionDrag + calcResistance + extraResistanceN + clotPullDrag,
+    capstanForce + motionDrag + calcResistance + extraResistanceN + clotPullDrag + jTipWallForceN,
     0.2,
     25
   );
@@ -1457,6 +2027,9 @@ function advanceActiveDeviceInternal(
     tipSubT: geom.tipSubT,
     tipPosition: geom.tipPosition,
     curvePoints: geom.curvePoints,
+    jTipPoints,
+    jTipWallContact,
+    jTipDeflection,
     tipForceN: smoothedForceN,
     buckling,
   };
@@ -1560,22 +2133,73 @@ export function advanceActiveDevice(
 }
 
 /**
- * Projects all inserted coaxial device centerlines & thrombus position cleanly onto the live
- * deformed arterial tree (`deformation.positions`, index-aligned with `graph.orderedNodeIds`),
- * with zero cumulative drift when stationary.
+ * Collects live wall-push contact demands from the microwire J-tip and high-contact catheter outer bends
+ * so the coupled deformable artery solver can apply Holzapfel directional wall tenting and whole-segment lateral shift.
  */
-function syncDevicesAndThrombusToDeformation(
+function collectWallContactPushInputs(
   state: SimulationState,
   graph: VascularGraph,
-  deformedPositions: Float32Array
+  advanceSpeedMmPerSec: number
+): WallContactPushInput[] {
+  const inputs: WallContactPushInput[] = [];
+  const livePos = state.deformation?.positions;
+  const wallContacts = state.deformation?.wallContacts;
+
+  // 1. Microwire J-tip wall push demand
+  const wire = state.coaxial.devices.microwire;
+  if (wire?.inserted && wire.pathNodeIds.length > 0) {
+    const wireAdv = state.coaxial.activeDevice === 'microwire' ? advanceSpeedMmPerSec : 0;
+    const jRes = solveEndoluminalJTip(graph, wire, state.thrombus, {
+      deformedPositions: livePos,
+      vasospasm: state.vasospasm,
+      wallContacts,
+      perforation: state.perforation,
+      advanceSpeedMmPerSec: wireAdv,
+      distalTorqueDeg: wire.distalTorqueDeg ?? wire.torqueDeg,
+    });
+    if (jRes.wirePushInput) {
+      inputs.push(jRes.wirePushInput);
+    }
+  }
+
+  // 2. High-contact outer-bend elbows for stiff catheters (SOFIA 6F / Phenom 21)
+  for (const id of ['aspiration', 'microcatheter'] as const) {
+    const dev = state.coaxial.devices[id];
+    if (!dev?.inserted || dev.pathNodeIds.length < 3) continue;
+    const g = buildDeviceGeometry(graph, dev.pathNodeIds, dev.insertionMm, dev.outerDiameterMm, dev.buckling, {
+      positions: livePos,
+      vasospasm: state.vasospasm,
+      wallContacts,
+      deviceId: id,
+    });
+    if (g.peakBendContact) {
+      inputs.push({
+        ...g.peakBendContact,
+        advanceSpeedMmPerSec: state.coaxial.activeDevice === id ? advanceSpeedMmPerSec : 0,
+      });
+    }
+  }
+
+  return inputs;
+}
+
+/**
+ * v9: Lockstep synchronization of ALL inserted coaxial devices, microwire J-tip & thrombus onto the
+ * EXACT final live deformed arterial coordinates (`deformation.positions`, `deformation.wallContacts`,
+ * and live `vasospasm` radii), guaranteeing zero geometric lag and zero unphysical wall escape.
+ */
+function syncDevicesAndThrombusToLiveDeformation(
+  state: SimulationState,
+  graph: VascularGraph,
+  deformation: ArterialDeformationState,
+  advanceSpeedMmPerSec: number,
+  dtSec: number
 ): SimulationState {
+  const deformedPositions = deformation.positions;
   const n = graph.orderedNodeIds.length;
   if (deformedPositions.length !== n * 3) return state;
 
-  const idxMap = new Map<string, number>();
-  for (let i = 0; i < n; i++) {
-    idxMap.set(graph.orderedNodeIds[i], i);
-  }
+  const idxMap = getGraphNodeIndexMap(graph);
 
   const getDelta = (nodeId: string): Vec3 => {
     const idx = idxMap.get(nodeId);
@@ -1590,40 +2214,87 @@ function syncDevicesAndThrombusToDeformation(
 
   const nextDevices = { ...state.coaxial.devices };
   const deviceIds: DeviceId[] = ['bgc', 'aspiration', 'microcatheter', 'microwire', 'stentriever'];
+  let wireTurnRad = 0;
 
   for (const id of deviceIds) {
     const dev = state.coaxial.devices[id];
-    if (!dev || !dev.inserted || dev.pathNodeIds.length === 0) continue;
+    if (!dev || !dev.inserted || dev.pathNodeIds.length === 0) {
+      if (id === 'microwire' && dev && (!dev.inserted || dev.pathNodeIds.length === 0)) {
+        nextDevices.microwire = {
+          ...dev,
+          jTipPoints: [],
+          jTipWallContact: 0,
+          jTipDeflection: 0,
+        };
+      }
+      continue;
+    }
 
-    // Rebuild clean rest-frame curve points first (zero drift), then displace smoothly by live vessel shift
-    const restGeom = buildDeviceGeometry(
+    // Build device curve points directly on live deformed centerline with strict endoluminal clamping!
+    const liveGeom = buildDeviceGeometry(
       graph,
       dev.pathNodeIds,
       dev.insertionMm,
       dev.outerDiameterMm,
-      dev.buckling
+      dev.buckling,
+      {
+        positions: deformedPositions,
+        vasospasm: state.vasospasm,
+        wallContacts: deformation.wallContacts,
+        deviceId: id,
+      }
     );
 
-    const shiftedPoints: DeviceCurvePoint[] = restGeom.curvePoints.map((pt) => {
-      const d = getDelta(pt.nodeId);
-      return {
-        ...pt,
-        position: {
-          x: pt.position.x + d.x,
-          y: pt.position.y + d.y,
-          z: pt.position.z + d.z,
-        },
-      };
-    });
-
-    const lastPt = shiftedPoints[shiftedPoints.length - 1];
-    const tipPosition = lastPt ? { ...lastPt.position } : restGeom.tipPosition;
+    if (id === 'microwire') {
+      wireTurnRad = liveGeom.cumulativeTurningRad;
+    }
 
     nextDevices[id] = {
       ...dev,
-      curvePoints: shiftedPoints,
-      tipPosition,
+      curvePoints: liveGeom.curvePoints,
+      tipPosition: liveGeom.tipPosition,
+      tipNodeId: liveGeom.tipNodeId,
+      tipSubT: liveGeom.tipSubT,
     };
+  }
+
+  // Solve final lumen-clamped 10-point elastic J-tip & smooth Capstan distalTorqueDeg on exact final positions!
+  let hapticForceN = state.coaxial.hapticForceN;
+  const wire = nextDevices.microwire;
+  if (wire?.inserted && wire.pathNodeIds.length > 0) {
+    const prevDistal = wire.distalTorqueDeg ?? wire.torqueDeg;
+    const lagRate = clamp(15.0 * Math.exp(-0.2 * Math.min(wireTurnRad, 5.5)), 5.0, 16.0);
+    const nextDistalTorqueDeg = normalizeAngleDeg(
+      prevDistal + shortestAngleDeltaDeg(prevDistal, wire.torqueDeg) * clamp(dtSec * lagRate, 0, 1)
+    );
+    const wireAdv = state.coaxial.activeDevice === 'microwire' ? advanceSpeedMmPerSec : 0;
+    const jRes = solveEndoluminalJTip(graph, wire, state.thrombus, {
+      deformedPositions,
+      vasospasm: state.vasospasm,
+      wallContacts: deformation.wallContacts,
+      perforation: state.perforation,
+      advanceSpeedMmPerSec: wireAdv,
+      distalTorqueDeg: nextDistalTorqueDeg,
+    });
+
+    // Subtle tactile wall-contact force baseline even when holding torque against endothelium
+    const wallForceFloor =
+      jRes.jTipWallContact > 0.1
+        ? DEVICE_SPECS.microwire.baseFrictionN + 0.55 + jRes.jTipWallContact * 1.45
+        : DEVICE_SPECS.microwire.baseFrictionN;
+    const nextWireForce = clamp(Math.max(wire.tipForceN, wallForceFloor), 0, 25);
+
+    nextDevices.microwire = {
+      ...wire,
+      distalTorqueDeg: nextDistalTorqueDeg,
+      jTipPoints: jRes.jTipPoints,
+      jTipWallContact: jRes.jTipWallContact,
+      jTipDeflection: jRes.jTipDeflection,
+      tipForceN: nextWireForce,
+    };
+    if (state.coaxial.activeDevice === 'microwire') {
+      hapticForceN = nextWireForce;
+    }
   }
 
   // Keep thrombus center position riding inside the deformed artery lumen
@@ -1657,6 +2328,7 @@ function syncDevicesAndThrombusToDeformation(
     coaxial: {
       ...state.coaxial,
       devices: nextDevices,
+      hapticForceN,
     },
     thrombus: nextThrombus,
   };
@@ -1796,14 +2468,15 @@ export function stepSimulationPhysics(
   };
   allEvents.push(...thromb.events);
 
-  // 5. Coupled Rust/WASM (or TS mirror) XPBD Deformable Arteries + Pulsatile Poiseuille Hemodynamics + Particles + 3D Micro-CFD
+  // 5. Coupled Rust/WASM (or TS mirror) XPBD Deformable Arteries + Pulsatile Poiseuille Hemodynamics + Particles + 3D Micro-CFD + v9 Wall Tenting
   const pullSpeedMmPerSec =
     inputs.advanceSpeedMmPerSec < 0 &&
     (next.coaxial.activeDevice === 'stentriever' || next.coaxial.activeDevice === 'aspiration')
       ? Math.abs(inputs.advanceSpeedMmPerSec)
       : 0;
 
-  const coupled = stepCoupledPhysicsBridge(next, graph, dt, pullSpeedMmPerSec);
+  const wallPushInputs = collectWallContactPushInputs(next, graph, inputs.advanceSpeedMmPerSec);
+  const coupled = stepCoupledPhysicsBridge(next, graph, dt, pullSpeedMmPerSec, wallPushInputs);
   next = {
     ...next,
     coaxial: {
@@ -1816,8 +2489,14 @@ export function stepSimulationPhysics(
     microCfd: coupled.microCfd,
   };
 
-  // Sync live coaxial devices & thrombus cleanly into the deformed arterial lumen
-  next = syncDevicesAndThrombusToDeformation(next, graph, coupled.deformation.positions);
+  // Sync live coaxial devices, lumen-constrained J-tip & thrombus cleanly onto exact final deformed arterial lumen
+  next = syncDevicesAndThrombusToLiveDeformation(
+    next,
+    graph,
+    coupled.deformation,
+    inputs.advanceSpeedMmPerSec,
+    dt
+  );
 
   if (coupled.deformation.maxShiftMm > 4.6 && next.thrombus.status === 'retrieving') {
     allEvents.push({

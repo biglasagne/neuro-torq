@@ -194,6 +194,14 @@ export interface DeviceState {
   curvePoints: DeviceCurvePoint[];
   /** Wire torque rotation angle in degrees (0..360), steers J-tip at bifurcations */
   torqueDeg: number;
+  /** v9: Actual distal tip torque angle after cumulative Capstan torsional lag across bends */
+  distalTorqueDeg?: number;
+  /** v9: Physics-solved, lumen-constrained, elastically deflected 3D LPS J-tip curve (shared by 3D Twin & Biplane Fluoro) */
+  jTipPoints?: Vec3[];
+  /** v9: Distal J-tip radial contact intensity against the inner arterial wall (0..1) */
+  jTipWallContact?: number;
+  /** v9: Elastic folding / protective knuckle deflection of the soft nitinol J-tip (0..1) */
+  jTipDeflection?: number;
   /** True when the device is currently inserted into the patient */
   inserted: boolean;
   /** Local tip force resistance (0..25 N, VIST HapticRealism range) */
@@ -378,6 +386,24 @@ export interface DynaCtState {
   completed: boolean;
 }
 
+/** v9: Localized directional arterial wall tenting/bulging from wire J-tip or catheter wall contact */
+export interface WallBulgeContact {
+  /** 3D LPS contact center on the live deformed vessel (mm) */
+  position: Vec3;
+  /** Unit outward radial direction in LPS along which the vessel wall bulges */
+  normal: Vec3;
+  /** Outward radial wall bulge amplitude in mm (0..1.15 mm depending on vessel compliance & zone) */
+  bulgeMm: number;
+  /** Smooth spatial/axial influence radius in mm (typically 4.5..8.5 mm) */
+  radiusOfInfluenceMm: number;
+  /** Normalized local endothelial tenting strain 0..1 */
+  strain: number;
+  /** Closest vascular graph node ID */
+  nodeId: string;
+  /** Source device exerting wall contact force */
+  deviceId: DeviceId;
+}
+
 export interface ArterialDeformationState {
   /** Live displaced 3D LPS positions aligned with graph.orderedNodeIds (length = N * 3) */
   positions: Float32Array;
@@ -393,6 +419,10 @@ export interface ArterialDeformationState {
   cardiacFlowFactor: number;
   /** True when Rust/WASM XPBD Cosserat kernel is actively driving physics */
   wasmActive: boolean;
+  /** v9: Live localized directional wall tenting/bulging contacts from wire J-tip & catheters */
+  wallContacts?: WallBulgeContact[];
+  /** v9: Peak localized outward radial arterial wall bulge in mm */
+  maxWallBulgeMm?: number;
 }
 
 export type MTICIGrade = '0' | '1' | '2a' | '2b' | '2c' | '3';

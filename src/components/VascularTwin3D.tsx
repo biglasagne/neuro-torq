@@ -9,6 +9,7 @@ import {
   VascularGraph,
   Vec3,
   VesselNode,
+  WallBulgeContact,
 } from '../types/simulation';
 import { createCArmCamera } from '../engine/drrProjection';
 
@@ -106,49 +107,92 @@ function collectClotSpanNodes(
 }
 
 // ============================================================================
-// Procedural Smooth Merged Vascular Tree BufferGeometry Builder
+// Procedural Seamless Subdivided Welded Vascular Tree BufferGeometry Builder
 // ============================================================================
 
-const TREE_RADIAL_SEGS = 6;
-const JOINT_LAT_SEGS = 4;
-const JOINT_LON_SEGS = 6;
+const TREE_RADIAL_SEGS = 16;
+const CAP_LAT_RINGS = 2; // Intermediate hemisphere latitude rings (+ 1 apex) on terminal leaf tips
+
+const RING_COS = new Float32Array(TREE_RADIAL_SEGS);
+const RING_SIN = new Float32Array(TREE_RADIAL_SEGS);
+for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+  const a = (s / TREE_RADIAL_SEGS) * Math.PI * 2;
+  RING_COS[s] = Math.cos(a);
+  RING_SIN[s] = Math.sin(a);
+}
+
+const CAP_PHI_COS = new Float32Array(CAP_LAT_RINGS);
+const CAP_PHI_SIN = new Float32Array(CAP_LAT_RINGS);
+for (let lat = 0; lat < CAP_LAT_RINGS; lat++) {
+  const phi = ((lat + 1) / (CAP_LAT_RINGS + 1)) * (Math.PI * 0.5);
+  CAP_PHI_COS[lat] = Math.cos(phi);
+  CAP_PHI_SIN[lat] = Math.sin(phi);
+}
+
+const MAX_WALL_CONTACTS = 32;
+
+interface VesselChainMeta {
+  /** Index of first ring in the global ring arrays */
+  ringStart: number;
+  /** Total rings in this continuous welded chain (>= 2) */
+  ringCount: number;
+  /** Whether the first ring is a secondary branch seated inside its parent lumen */
+  isSecondaryBranch: boolean;
+  /** Parent radius clamp ratio for secondary branch ring 0 */
+  parentNodeIdx: number;
+  /** Terminal hemisphere dome cap base vertex index (-1 if no tip cap) */
+  tipCapBaseVert: number;
+  /** Proximal root dome cap base vertex index (-1 if no root cap) */
+  rootCapBaseVert: number;
+}
 
 interface VesselTreeBuild {
   geometry: THREE.BufferGeometry;
-  /** Maps nodeId -> array of vertex index ranges [start, count] for real-time perfusion coloring */
-  nodeVertexRanges: Map<string, Array<[number, number]>>;
   edgeList: Array<{ parentId: string; childId: string; a: THREE.Vector3; b: THREE.Vector3 }>;
   /** nodeId -> index into graph.orderedNodeIds (aligned with deformation buffers) */
   nodeIndex: Map<string, number>;
   /** Rest LPS positions aligned with graph.orderedNodeIds (N * 3) */
   restLps: Float32Array;
-  /** Per-edge (aligned with edgeList) deformation metadata for the tight per-frame update loop */
+  /** Per-edge (aligned with edgeList) parent/child node indices for centerlines & tracers */
   edgeParentIdx: Int32Array;
   edgeChildIdx: Int32Array;
-  edgeBaseVert: Int32Array;
-  edgeRadiusA: Float32Array;
-  edgeRadiusB: Float32Array;
-  /** Per-edge transported ring frame axis u (Three space, 3 per edge) */
-  edgeFrameU: Float32Array;
-  /** Junction spheres */
-  jointNodeIdx: Int32Array;
-  jointBaseVert: Int32Array;
-  jointRadius: Float32Array;
-  /** Unit sphere offsets for one junction sphere ((lat+1)*(lon+1) * 3) */
-  jointUnit: Float32Array;
+  /** Continuous welded arterial chains */
+  chains: VesselChainMeta[];
+  /** Per-chain persisted initial Bishop frame axis U (Three space, chains.length * 3) */
+  chainInitU: Float32Array;
+  /** Per-ring global metadata (totalRings) */
+  totalRings: number;
+  ringBaseVert: Int32Array;
+  /** Catmull-Rom 4 control node indices per ring */
+  ringCtrl0: Int32Array;
+  ringCtrl1: Int32Array;
+  ringCtrl2: Int32Array;
+  ringCtrl3: Int32Array;
+  /** Precomputed Catmull-Rom scalar weights per ring (w0, w1, w2, w3) */
+  ringW0: Float32Array;
+  ringW1: Float32Array;
+  ringW2: Float32Array;
+  ringW3: Float32Array;
+  /** Linear radius / color interpolation parameter t in [0, 1] between ctrl1 -> ctrl2 */
+  ringT: Float32Array;
+  ringRad1: Float32Array;
+  ringRad2: Float32Array;
+  /** Preallocated per-frame scratch buffers (zero GC allocation during animation) */
+  scratchCenter: Float32Array;
+  scratchRadius: Float32Array;
+  scratchTangent: Float32Array;
+  scratchU: Float32Array;
+  scratchV: Float32Array;
+  scratchBulged: Uint8Array;
+  /** Preallocated packed wall contacts buffer (MAX_WALL_CONTACTS * 9) */
+  scratchContacts: Float32Array;
+  /** Whether last deformation pass had any active wall bulge strain */
+  hadWallBulge: boolean;
 }
 
 function buildVascularTreeGeometry(graph: VascularGraph): VesselTreeBuild {
-  const radialSegs = TREE_RADIAL_SEGS;
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-  const nodeVertexRanges = new Map<string, Array<[number, number]>>();
-  const edgeList: VesselTreeBuild['edgeList'] = [];
-
-  const nodeIndex = new Map<string, number>();
   const N = graph.orderedNodeIds.length;
+  const nodeIndex = new Map<string, number>();
   const restLps = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
     const id = graph.orderedNodeIds[i];
@@ -161,32 +205,14 @@ function buildVascularTreeGeometry(graph: VascularGraph): VesselTreeBuild {
     }
   }
 
+  // Edge list for centerlines & synthetic tracers
+  const edgeList: VesselTreeBuild['edgeList'] = [];
   const eParent: number[] = [];
   const eChild: number[] = [];
-  const eBase: number[] = [];
-  const eRA: number[] = [];
-  const eRB: number[] = [];
-  const eU: number[] = [];
-
-  const registerRange = (nodeId: string, start: number, count: number) => {
-    let arr = nodeVertexRanges.get(nodeId);
-    if (!arr) {
-      arr = [];
-      nodeVertexRanges.set(nodeId, arr);
-    }
-    arr.push([start, count]);
-  };
-
   const pA = new THREE.Vector3();
   const pB = new THREE.Vector3();
-  const dir = new THREE.Vector3();
-  const ref = new THREE.Vector3();
-  const u = new THREE.Vector3();
-  const v = new THREE.Vector3();
-  const nVec = new THREE.Vector3();
 
-  // Build tapered tubular segments for every parent -> child edge
-  for (let i = 0; i < graph.orderedNodeIds.length; i++) {
+  for (let i = 0; i < N; i++) {
     const childId = graph.orderedNodeIds[i];
     const child = graph.nodes[childId];
     if (!child || !child.parentId) continue;
@@ -194,332 +220,949 @@ function buildVascularTreeGeometry(graph: VascularGraph): VesselTreeBuild {
     if (!parent) continue;
     const parentIdx = nodeIndex.get(parent.id);
     if (parentIdx === undefined) continue;
-
     lpsToThree(parent.position, pA);
     lpsToThree(child.position, pB);
-    dir.subVectors(pB, pA);
-    const len = dir.length();
-    if (len < 0.05) continue;
-    dir.divideScalar(len);
-
+    if (pA.distanceToSquared(pB) < 0.0025) continue;
     edgeList.push({
       parentId: parent.id,
       childId: child.id,
       a: pA.clone(),
       b: pB.clone(),
     });
-
-    // Stable perpendicular frame
-    if (Math.abs(dir.y) < 0.9) ref.set(0, 1, 0);
-    else ref.set(1, 0, 0);
-    u.crossVectors(dir, ref).normalize();
-    v.crossVectors(dir, u).normalize();
-
-    const rA = Math.max(0.3, parent.radius);
-    const rB = Math.max(0.3, child.radius);
-
-    const baseVert = positions.length / 3;
-    const ringVerts = radialSegs + 1;
-
     eParent.push(parentIdx);
     eChild.push(i);
-    eBase.push(baseVert);
-    eRA.push(rA);
-    eRB.push(rB);
-    eU.push(u.x, u.y, u.z);
-
-    // Slight overlap (0.28 mm) at joints prevents tiny cracks around tight carotid siphon curves
-    const padA = Math.min(0.28, len * 0.15);
-    const padB = Math.min(0.28, len * 0.15);
-
-    // Ring 0 (parent side)
-    for (let s = 0; s <= radialSegs; s++) {
-      const a = (s / radialSegs) * Math.PI * 2;
-      const ca = Math.cos(a);
-      const sa = Math.sin(a);
-      nVec
-        .set(
-          u.x * ca + v.x * sa,
-          u.y * ca + v.y * sa,
-          u.z * ca + v.z * sa
-        )
-        .normalize();
-      positions.push(
-        pA.x - dir.x * padA + nVec.x * rA,
-        pA.y - dir.y * padA + nVec.y * rA,
-        pA.z - dir.z * padA + nVec.z * rA
-      );
-      normals.push(nVec.x, nVec.y, nVec.z);
-      colors.push(0.85, 0.2, 0.3);
-    }
-
-    // Ring 1 (child side)
-    for (let s = 0; s <= radialSegs; s++) {
-      const a = (s / radialSegs) * Math.PI * 2;
-      const ca = Math.cos(a);
-      const sa = Math.sin(a);
-      nVec
-        .set(
-          u.x * ca + v.x * sa,
-          u.y * ca + v.y * sa,
-          u.z * ca + v.z * sa
-        )
-        .normalize();
-      positions.push(
-        pB.x + dir.x * padB + nVec.x * rB,
-        pB.y + dir.y * padB + nVec.y * rB,
-        pB.z + dir.z * padB + nVec.z * rB
-      );
-      normals.push(nVec.x, nVec.y, nVec.z);
-      colors.push(0.85, 0.2, 0.3);
-    }
-
-    for (let s = 0; s < radialSegs; s++) {
-      const i0 = baseVert + s;
-      const i1 = baseVert + s + 1;
-      const i2 = baseVert + ringVerts + s;
-      const i3 = baseVert + ringVerts + s + 1;
-      indices.push(i0, i2, i1);
-      indices.push(i1, i2, i3);
-    }
-
-    registerRange(parent.id, baseVert, ringVerts);
-    registerRange(child.id, baseVert + ringVerts, ringVerts);
   }
 
-  // Unit sphere template for junction spheres
-  const latSegs = JOINT_LAT_SEGS;
-  const lonSegs = JOINT_LON_SEGS;
-  const jointUnit = new Float32Array((latSegs + 1) * (lonSegs + 1) * 3);
-  {
-    let k = 0;
-    for (let lat = 0; lat <= latSegs; lat++) {
-      const phi = (lat / latSegs) * Math.PI;
-      const sp = Math.sin(phi);
-      const cp = Math.cos(phi);
-      for (let lon = 0; lon <= lonSegs; lon++) {
-        const theta = (lon / lonSegs) * Math.PI * 2;
-        jointUnit[k++] = sp * Math.cos(theta);
-        jointUnit[k++] = cp;
-        jointUnit[k++] = sp * Math.sin(theta);
+  // ---------------------------------------------------------------------------
+  // 1. Decompose VascularGraph into continuous arterial chains
+  //    Main trunk always continues through the largest-caliber child (tie-break
+  //    by straightest continuation angle) so Aorta->ICA->Siphon->M1->M2 and
+  //    VA->BA->PCA form ONE seamless welded tube with zero horizontal seams.
+  // ---------------------------------------------------------------------------
+  const primaryChild = new Map<string, string>();
+  for (let i = 0; i < N; i++) {
+    const id = graph.orderedNodeIds[i];
+    const node = graph.nodes[id];
+    if (!node || node.childrenIds.length === 0) continue;
+    if (node.childrenIds.length === 1) {
+      const only = node.childrenIds[0];
+      if (graph.nodes[only]) primaryChild.set(id, only);
+      continue;
+    }
+    // Incoming direction from parent for straightness tie-breaker
+    const parent = node.parentId ? graph.nodes[node.parentId] : undefined;
+    let inX = 0;
+    let inY = 0;
+    let inZ = 1;
+    let hasIn = false;
+    if (parent) {
+      const dx = node.position.x - parent.position.x;
+      const dy = node.position.y - parent.position.y;
+      const dz = node.position.z - parent.position.z;
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-4) {
+        inX = dx / len;
+        inY = dy / len;
+        inZ = dz / len;
+        hasIn = true;
       }
     }
+    let bestId = '';
+    let bestScore = -Infinity;
+    for (let c = 0; c < node.childrenIds.length; c++) {
+      const cid = node.childrenIds[c];
+      const child = graph.nodes[cid];
+      if (!child) continue;
+      let alignBonus = 0;
+      if (hasIn) {
+        const dx = child.position.x - node.position.x;
+        const dy = child.position.y - node.position.y;
+        const dz = child.position.z - node.position.z;
+        const len = Math.hypot(dx, dy, dz);
+        if (len > 1e-4) {
+          alignBonus = ((dx * inX + dy * inY + dz * inZ) / len) * 0.12;
+        }
+      }
+      const score = child.radius + alignBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = cid;
+      }
+    }
+    if (bestId) primaryChild.set(id, bestId);
   }
 
-  const jNode: number[] = [];
-  const jBase: number[] = [];
-  const jRad: number[] = [];
+  // Collect every chain as an array of node indices
+  const rawChains: Array<{ nodeIndices: number[]; isSecondaryBranch: boolean }> = [];
+  const visitedEdge = new Set<string>();
 
-  // Add subtle smooth junction spheres at bifurcations & curved trunks (skip tiny terminal twigs for lean 900-node perf)
-  for (let i = 0; i < graph.orderedNodeIds.length; i++) {
+  for (let i = 0; i < N; i++) {
     const id = graph.orderedNodeIds[i];
     const node = graph.nodes[id];
     if (!node) continue;
-    const isBifurcation = node.childrenIds.length > 1;
-    const isMajorLeaf = node.childrenIds.length === 0 && node.radius >= 0.75;
-    const isSharpBend = node.curvature > 0.045 && node.radius >= 0.65;
-    if (!isBifurcation && !isMajorLeaf && !isSharpBend) continue;
 
-    lpsToThree(node.position, pA);
-    const rad = Math.max(0.34, node.radius * 1.03);
-    const baseVert = positions.length / 3;
-    jNode.push(i);
-    jBase.push(baseVert);
-    jRad.push(rad);
+    // A chain starts at every root OR at every secondary branch child (where primaryChild[parent] !== id)
+    const parent = node.parentId ? graph.nodes[node.parentId] : undefined;
+    const isRoot = !parent;
+    const isSecondary = Boolean(parent && primaryChild.get(parent.id) !== id);
+    if (!isRoot && !isSecondary) continue;
 
-    for (let k = 0; k < jointUnit.length; k += 3) {
-      const nx = jointUnit[k];
-      const ny = jointUnit[k + 1];
-      const nz = jointUnit[k + 2];
-      positions.push(pA.x + nx * rad, pA.y + ny * rad, pA.z + nz * rad);
-      normals.push(nx, ny, nz);
-      colors.push(0.85, 0.2, 0.3);
+    const seq: number[] = [];
+    if (isSecondary && parent) {
+      const pIdx = nodeIndex.get(parent.id);
+      if (pIdx !== undefined) seq.push(pIdx);
     }
 
-    const row = lonSegs + 1;
-    for (let lat = 0; lat < latSegs; lat++) {
-      for (let lon = 0; lon < lonSegs; lon++) {
-        const a = baseVert + lat * row + lon;
-        const b = a + row;
-        indices.push(a, b, a + 1);
-        indices.push(a + 1, b, b + 1);
+    let curId: string | undefined = id;
+    let safety = 0;
+    while (curId && safety++ < N + 4) {
+      const idx = nodeIndex.get(curId);
+      if (idx === undefined) break;
+      if (seq.length > 0) {
+        const prevIdx = seq[seq.length - 1];
+        const eKey = `${prevIdx}>${idx}`;
+        if (visitedEdge.has(eKey)) break;
+        visitedEdge.add(eKey);
+      }
+      seq.push(idx);
+      const nextId = primaryChild.get(curId);
+      if (!nextId || nextId === curId) break;
+      curId = nextId;
+    }
+
+    if (seq.length >= 2) {
+      rawChains.push({ nodeIndices: seq, isSecondaryBranch: isSecondary });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. Build subdivided Catmull-Rom welded rings + terminal dome caps
+  // ---------------------------------------------------------------------------
+  const chains: VesselChainMeta[] = [];
+  const ringBaseVertArr: number[] = [];
+  const ringCtrl0Arr: number[] = [];
+  const ringCtrl1Arr: number[] = [];
+  const ringCtrl2Arr: number[] = [];
+  const ringCtrl3Arr: number[] = [];
+  const ringW0Arr: number[] = [];
+  const ringW1Arr: number[] = [];
+  const ringW2Arr: number[] = [];
+  const ringW3Arr: number[] = [];
+  const ringTArr: number[] = [];
+  const ringRad1Arr: number[] = [];
+  const ringRad2Arr: number[] = [];
+  const chainInitUArr: number[] = [];
+
+  const indices: number[] = [];
+  let vertCursor = 0;
+  const tau = 0.45; // Catmull-Rom tension: smooth C1 splines without carotid-siphon overshoot
+
+  for (let c = 0; c < rawChains.length; c++) {
+    const { nodeIndices, isSecondaryBranch } = rawChains[c];
+    const M = nodeIndices.length;
+    const ringStart = ringBaseVertArr.length;
+
+    // Initial reference frame axis U from first segment direction
+    const n0 = graph.nodes[graph.orderedNodeIds[nodeIndices[0]]];
+    const n1 = graph.nodes[graph.orderedNodeIds[nodeIndices[1]]];
+    let tx = n1.position.x - n0.position.x;
+    let ty = n1.position.z - n0.position.z;
+    let tz = -(n1.position.y - n0.position.y);
+    const tl = Math.hypot(tx, ty, tz) || 1;
+    tx /= tl;
+    ty /= tl;
+    tz /= tl;
+    let ux: number;
+    let uy: number;
+    let uz: number;
+    if (Math.abs(ty) < 0.9) {
+      // T × (0, 1, 0) = (-tz, 0, tx)
+      ux = -tz;
+      uy = 0;
+      uz = tx;
+    } else {
+      // T × (1, 0, 0) = (0, tz, -ty)
+      ux = 0;
+      uy = tz;
+      uz = -ty;
+    }
+    const ul = Math.hypot(ux, uy, uz) || 1;
+    chainInitUArr.push(ux / ul, uy / ul, uz / ul);
+
+    // Emit rings along each segment j -> j + 1
+    for (let j = 0; j < M - 1; j++) {
+      const idx0 = nodeIndices[Math.max(0, j - 1)];
+      const idx1 = nodeIndices[j];
+      const idx2 = nodeIndices[j + 1];
+      const idx3 = nodeIndices[Math.min(M - 1, j + 2)];
+      const node1 = graph.nodes[graph.orderedNodeIds[idx1]];
+      const node2 = graph.nodes[graph.orderedNodeIds[idx2]];
+      const r1 = Math.max(0.28, node1?.radius ?? 0.5);
+      const r2 = Math.max(0.28, node2?.radius ?? 0.5);
+      // 3 sub-steps/edge on major trunks (r >= 0.85 mm), 2 on distal twigs
+      const subSteps = Math.max(r1, r2) >= 0.85 ? 3 : 2;
+      const startStep = j === 0 ? 0 : 1; // Weld shared junction ring with zero duplication!
+
+      for (let st = startStep; st <= subSteps; st++) {
+        const t = st / subSteps;
+        const t2 = t * t;
+        const t3 = t2 * t;
+        const w0 = tau * (-t + 2 * t2 - t3);
+        const w1 = 1 + (tau - 3) * t2 + (2 - tau) * t3;
+        const w2 = tau * t + (3 - 2 * tau) * t2 + (tau - 2) * t3;
+        const w3 = tau * (-t2 + t3);
+
+        ringBaseVertArr.push(vertCursor);
+        ringCtrl0Arr.push(idx0);
+        ringCtrl1Arr.push(idx1);
+        ringCtrl2Arr.push(idx2);
+        ringCtrl3Arr.push(idx3);
+        ringW0Arr.push(w0);
+        ringW1Arr.push(w1);
+        ringW2Arr.push(w2);
+        ringW3Arr.push(w3);
+        ringTArr.push(t);
+        // For secondary branch ring 0 inside parent lumen, seat gently inside parent caliber
+        if (isSecondaryBranch && j === 0 && st === 0) {
+          const seated = Math.min(r2 * 1.06, r1 * 0.92);
+          ringRad1Arr.push(seated);
+          ringRad2Arr.push(r2);
+        } else {
+          ringRad1Arr.push(r1);
+          ringRad2Arr.push(r2);
+        }
+
+        vertCursor += TREE_RADIAL_SEGS;
       }
     }
 
-    const count = (latSegs + 1) * (lonSegs + 1);
-    registerRange(id, baseVert, count);
+    const ringCount = ringBaseVertArr.length - ringStart;
+
+    // Outward-facing CCW quad strip indices connecting adjacent welded rings
+    for (let r = 0; r < ringCount - 1; r++) {
+      const b0 = ringBaseVertArr[ringStart + r];
+      const b1 = ringBaseVertArr[ringStart + r + 1];
+      for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+        const sNext = (s + 1) % TREE_RADIAL_SEGS;
+        const i0 = b0 + s;
+        const i1 = b0 + sNext;
+        const i2 = b1 + s;
+        const i3 = b1 + sNext;
+        indices.push(i0, i1, i2, i1, i3, i2);
+      }
+    }
+
+    // Smooth hemisphere dome cap ONLY at true terminal leaf tips
+    const lastNode = graph.nodes[graph.orderedNodeIds[nodeIndices[M - 1]]];
+    const hasTipCap = Boolean(lastNode && lastNode.childrenIds.length === 0);
+    let tipCapBaseVert = -1;
+    if (hasTipCap) {
+      tipCapBaseVert = vertCursor;
+      const lastTubeRingBase = ringBaseVertArr[ringStart + ringCount - 1];
+      let prevRingBase = lastTubeRingBase;
+      for (let lat = 0; lat < CAP_LAT_RINGS; lat++) {
+        const curRingBase = vertCursor;
+        vertCursor += TREE_RADIAL_SEGS;
+        for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+          const sNext = (s + 1) % TREE_RADIAL_SEGS;
+          const i0 = prevRingBase + s;
+          const i1 = prevRingBase + sNext;
+          const i2 = curRingBase + s;
+          const i3 = curRingBase + sNext;
+          indices.push(i0, i1, i2, i1, i3, i2);
+        }
+        prevRingBase = curRingBase;
+      }
+      const apexVert = vertCursor++;
+      for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+        const sNext = (s + 1) % TREE_RADIAL_SEGS;
+        indices.push(prevRingBase + s, prevRingBase + sNext, apexVert);
+      }
+    }
+
+    // Clean proximal root dome cap on true tree roots (aortic root) so orbiting below has no hole
+    const firstNode = graph.nodes[graph.orderedNodeIds[nodeIndices[0]]];
+    const hasRootCap = Boolean(!isSecondaryBranch && firstNode && !firstNode.parentId);
+    let rootCapBaseVert = -1;
+    if (hasRootCap) {
+      rootCapBaseVert = vertCursor;
+      const firstTubeRingBase = ringBaseVertArr[ringStart];
+      let prevRingBase = firstTubeRingBase;
+      for (let lat = 0; lat < CAP_LAT_RINGS; lat++) {
+        const curRingBase = vertCursor;
+        vertCursor += TREE_RADIAL_SEGS;
+        for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+          const sNext = (s + 1) % TREE_RADIAL_SEGS;
+          const i0 = prevRingBase + s;
+          const i1 = prevRingBase + sNext;
+          const i2 = curRingBase + s;
+          const i3 = curRingBase + sNext;
+          indices.push(i0, i2, i1, i1, i2, i3);
+        }
+        prevRingBase = curRingBase;
+      }
+      const apexVert = vertCursor++;
+      for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+        const sNext = (s + 1) % TREE_RADIAL_SEGS;
+        indices.push(prevRingBase + s, apexVert, prevRingBase + sNext);
+      }
+    }
+
+    chains.push({
+      ringStart,
+      ringCount,
+      isSecondaryBranch,
+      parentNodeIdx: nodeIndices[0],
+      tipCapBaseVert,
+      rootCapBaseVert,
+    });
+  }
+
+  const totalVerts = vertCursor;
+  const totalRings = ringBaseVertArr.length;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const bulgeStrain = new Float32Array(totalVerts);
+  for (let v = 0; v < totalVerts; v++) {
+    colors[v * 3] = 0.85;
+    colors[v * 3 + 1] = 0.2;
+    colors[v * 3 + 2] = 0.3;
   }
 
   const geometry = new THREE.BufferGeometry();
-  const posAttr = new THREE.Float32BufferAttribute(positions, 3);
-  const nrmAttr = new THREE.Float32BufferAttribute(normals, 3);
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  const nrmAttr = new THREE.BufferAttribute(normals, 3);
+  const colAttr = new THREE.BufferAttribute(colors, 3);
+  const bulgeAttr = new THREE.BufferAttribute(bulgeStrain, 1);
   posAttr.setUsage(THREE.DynamicDrawUsage);
   nrmAttr.setUsage(THREE.DynamicDrawUsage);
+  colAttr.setUsage(THREE.DynamicDrawUsage);
+  bulgeAttr.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('position', posAttr);
   geometry.setAttribute('normal', nrmAttr);
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('aColor', colAttr);
+  geometry.setAttribute('aBulgeStrain', bulgeAttr);
   geometry.setIndex(indices);
-  geometry.computeBoundingSphere();
 
-  return {
+  const build: VesselTreeBuild = {
     geometry,
-    nodeVertexRanges,
     edgeList,
     nodeIndex,
     restLps,
     edgeParentIdx: Int32Array.from(eParent),
     edgeChildIdx: Int32Array.from(eChild),
-    edgeBaseVert: Int32Array.from(eBase),
-    edgeRadiusA: Float32Array.from(eRA),
-    edgeRadiusB: Float32Array.from(eRB),
-    edgeFrameU: Float32Array.from(eU),
-    jointNodeIdx: Int32Array.from(jNode),
-    jointBaseVert: Int32Array.from(jBase),
-    jointRadius: Float32Array.from(jRad),
-    jointUnit,
+    chains,
+    chainInitU: Float32Array.from(chainInitUArr),
+    totalRings,
+    ringBaseVert: Int32Array.from(ringBaseVertArr),
+    ringCtrl0: Int32Array.from(ringCtrl0Arr),
+    ringCtrl1: Int32Array.from(ringCtrl1Arr),
+    ringCtrl2: Int32Array.from(ringCtrl2Arr),
+    ringCtrl3: Int32Array.from(ringCtrl3Arr),
+    ringW0: Float32Array.from(ringW0Arr),
+    ringW1: Float32Array.from(ringW1Arr),
+    ringW2: Float32Array.from(ringW2Arr),
+    ringW3: Float32Array.from(ringW3Arr),
+    ringT: Float32Array.from(ringTArr),
+    ringRad1: Float32Array.from(ringRad1Arr),
+    ringRad2: Float32Array.from(ringRad2Arr),
+    scratchCenter: new Float32Array(totalRings * 3),
+    scratchRadius: new Float32Array(totalRings),
+    scratchTangent: new Float32Array(totalRings * 3),
+    scratchU: new Float32Array(totalRings * 3),
+    scratchV: new Float32Array(totalRings * 3),
+    scratchBulged: new Uint8Array(totalRings),
+    scratchContacts: new Float32Array(MAX_WALL_CONTACTS * 9),
+    hadWallBulge: false,
   };
-}
 
-const RING_COS = new Float32Array(TREE_RADIAL_SEGS + 1);
-const RING_SIN = new Float32Array(TREE_RADIAL_SEGS + 1);
-for (let s = 0; s <= TREE_RADIAL_SEGS; s++) {
-  const a = (s / TREE_RADIAL_SEGS) * Math.PI * 2;
-  RING_COS[s] = Math.cos(a);
-  RING_SIN[s] = Math.sin(a);
+  // Populate initial rest-pose positions & smooth normals immediately
+  applyTreeDeformation(build, restLps, 1, null, null);
+  geometry.computeBoundingSphere();
+  return build;
 }
 
 /**
- * Tight, allocation-free rewrite of the merged vessel tree vertex positions & normals from a
- * node-position source (LPS mm, aligned with graph.orderedNodeIds). Ring frames are parallel-
- * transported from the previous update (u' = normalize(u − d(u·d))) so rings never pop or twist.
- * Also updates edgeList endpoints in place so centerlines & synthetic tracers follow.
+ * Tight, allocation-free (< 1.5 ms) rewrite of the seamless welded vessel tree from
+ * live deformed node positions (LPS mm), systolic pulsation, vasospasm pinch, AND
+ * live directional wall tenting/bulging from `simState.deformation.wallContacts`.
  */
 function applyTreeDeformation(
   build: VesselTreeBuild,
   src: Float32Array,
   radiusScale: number,
-  nodeRadiusMul?: Float32Array | null
+  nodeRadiusMul?: Float32Array | null,
+  wallContacts?: WallBulgeContact[] | null
 ): void {
   const posAttr = build.geometry.getAttribute('position') as THREE.BufferAttribute;
   const nrmAttr = build.geometry.getAttribute('normal') as THREE.BufferAttribute;
+  const bulgeAttr = build.geometry.getAttribute('aBulgeStrain') as THREE.BufferAttribute;
   const P = posAttr.array as Float32Array;
   const Nn = nrmAttr.array as Float32Array;
-  const U = build.edgeFrameU;
-  const ringVerts = TREE_RADIAL_SEGS + 1;
-  const edgeCount = build.edgeBaseVert.length;
+  const B = bulgeAttr.array as Float32Array;
+
+  // 1. Update edgeList endpoints in place for centerlines & synthetic tracers
   const edges = build.edgeList;
-
-  for (let e = 0; e < edgeCount; e++) {
-    const pNodeIdx = build.edgeParentIdx[e];
-    const cNodeIdx = build.edgeChildIdx[e];
-    const pi = pNodeIdx * 3;
-    const ci = cNodeIdx * 3;
-    // LPS -> Three: (x, z, -y)
-    const ax = src[pi];
-    const ay = src[pi + 2];
-    const az = -src[pi + 1];
-    const bx = src[ci];
-    const by = src[ci + 2];
-    const bz = -src[ci + 1];
-    let dx = bx - ax;
-    let dy = by - ay;
-    let dz = bz - az;
-    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (len < 1e-4) continue;
-    dx /= len;
-    dy /= len;
-    dz /= len;
-
-    const u3 = e * 3;
-    let ux = U[u3];
-    let uy = U[u3 + 1];
-    let uz = U[u3 + 2];
-    const dot = ux * dx + uy * dy + uz * dz;
-    ux -= dx * dot;
-    uy -= dy * dot;
-    uz -= dz * dot;
-    let ul = Math.sqrt(ux * ux + uy * uy + uz * uz);
-    if (ul < 1e-4) {
-      // Degenerate transport: rebuild from a stable reference axis
-      if (Math.abs(dy) < 0.9) {
-        ux = -dz; uy = 0; uz = dx; // d × (0,1,0)
-      } else {
-        ux = 0; uy = dz; uz = -dy; // d × (1,0,0)
-      }
-      ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
-    }
-    ux /= ul;
-    uy /= ul;
-    uz /= ul;
-    U[u3] = ux;
-    U[u3 + 1] = uy;
-    U[u3 + 2] = uz;
-    // v = d × u
-    const vx = dy * uz - dz * uy;
-    const vy = dz * ux - dx * uz;
-    const vz = dx * uy - dy * ux;
-
-    const pad = Math.min(0.28, len * 0.15);
-    const rA = build.edgeRadiusA[e] * radiusScale * (nodeRadiusMul ? nodeRadiusMul[pNodeIdx] : 1);
-    const rB = build.edgeRadiusB[e] * radiusScale * (nodeRadiusMul ? nodeRadiusMul[cNodeIdx] : 1);
-    const oAx = ax - dx * pad;
-    const oAy = ay - dy * pad;
-    const oAz = az - dz * pad;
-    const oBx = bx + dx * pad;
-    const oBy = by + dy * pad;
-    const oBz = bz + dz * pad;
-
-    let k0 = build.edgeBaseVert[e] * 3;
-    let k1 = k0 + ringVerts * 3;
-    for (let s = 0; s <= TREE_RADIAL_SEGS; s++) {
-      const ca = RING_COS[s];
-      const sa = RING_SIN[s];
-      const nx = ux * ca + vx * sa;
-      const ny = uy * ca + vy * sa;
-      const nz = uz * ca + vz * sa;
-      P[k0] = oAx + nx * rA;
-      P[k0 + 1] = oAy + ny * rA;
-      P[k0 + 2] = oAz + nz * rA;
-      Nn[k0] = nx;
-      Nn[k0 + 1] = ny;
-      Nn[k0 + 2] = nz;
-      P[k1] = oBx + nx * rB;
-      P[k1 + 1] = oBy + ny * rB;
-      P[k1 + 2] = oBz + nz * rB;
-      Nn[k1] = nx;
-      Nn[k1 + 1] = ny;
-      Nn[k1 + 2] = nz;
-      k0 += 3;
-      k1 += 3;
-    }
-
+  const eParent = build.edgeParentIdx;
+  const eChild = build.edgeChildIdx;
+  for (let e = 0; e < edges.length; e++) {
+    const pi = eParent[e] * 3;
+    const ci = eChild[e] * 3;
     const edge = edges[e];
-    edge.a.set(ax, ay, az);
-    edge.b.set(bx, by, bz);
+    edge.a.set(src[pi], src[pi + 2], -src[pi + 1]);
+    edge.b.set(src[ci], src[ci + 2], -src[ci + 1]);
   }
 
-  // Junction spheres: translate + pulsate + vasospasm pinch (normals are invariant)
-  const unit = build.jointUnit;
-  const jCount = build.jointBaseVert.length;
-  for (let j = 0; j < jCount; j++) {
-    const jNodeIdx = build.jointNodeIdx[j];
-    const ni = jNodeIdx * 3;
-    const cx = src[ni];
-    const cy = src[ni + 2];
-    const cz = -src[ni + 1];
-    const r = build.jointRadius[j] * radiusScale * (nodeRadiusMul ? nodeRadiusMul[jNodeIdx] : 1);
-    let k = build.jointBaseVert[j] * 3;
-    for (let q = 0; q < unit.length; q += 3) {
-      P[k] = cx + unit[q] * r;
-      P[k + 1] = cy + unit[q + 1] * r;
-      P[k + 2] = cz + unit[q + 2] * r;
-      k += 3;
+  // 2. Pack active wall contacts into Three-space flat scratch array (zero allocation)
+  const sc = build.scratchContacts;
+  let contactCount = 0;
+  if (wallContacts && wallContacts.length > 0) {
+    for (let k = 0; k < wallContacts.length && contactCount < MAX_WALL_CONTACTS; k++) {
+      const wc = wallContacts[k];
+      if (!wc || !(wc.bulgeMm > 0.005) || !(wc.radiusOfInfluenceMm > 0.2)) continue;
+      const p = wc.position;
+      const n = wc.normal;
+      if (!p || !n || !Number.isFinite(p.x) || !Number.isFinite(n.x)) continue;
+      // LPS -> Three (x, z, -y)
+      let nx = n.x;
+      let ny = n.z;
+      let nz = -n.y;
+      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nl < 1e-4) continue;
+      nx /= nl;
+      ny /= nl;
+      nz /= nl;
+      const o = contactCount * 9;
+      sc[o] = p.x;
+      sc[o + 1] = p.z;
+      sc[o + 2] = -p.y;
+      sc[o + 3] = nx;
+      sc[o + 4] = ny;
+      sc[o + 5] = nz;
+      sc[o + 6] = wc.bulgeMm;
+      sc[o + 7] = wc.radiusOfInfluenceMm;
+      sc[o + 8] = clamp(wc.strain ?? 0.5, 0, 1);
+      contactCount++;
     }
+  }
+
+  const C = build.scratchCenter;
+  const R = build.scratchRadius;
+  const T = build.scratchTangent;
+  const U = build.scratchU;
+  const V = build.scratchV;
+  const bulged = build.scratchBulged;
+
+  const rBase = build.ringBaseVert;
+  const c0 = build.ringCtrl0;
+  const c1 = build.ringCtrl1;
+  const c2 = build.ringCtrl2;
+  const c3 = build.ringCtrl3;
+  const w0 = build.ringW0;
+  const w1 = build.ringW1;
+  const w2 = build.ringW2;
+  const w3 = build.ringW3;
+  const rT = build.ringT;
+  const rad1 = build.ringRad1;
+  const rad2 = build.ringRad2;
+  const initU = build.chainInitU;
+
+  // Clear bulge strain buffer when clearing previous bulges or applying fresh contacts
+  if (contactCount > 0 || build.hadWallBulge) {
+    B.fill(0);
+    bulged.fill(0);
+  }
+
+  // 3. Evaluate subdivided Catmull-Rom rings + continuous parallel-transport Bishop frames
+  const chains = build.chains;
+  for (let ci = 0; ci < chains.length; ci++) {
+    const ch = chains[ci];
+    const start = ch.ringStart;
+    const count = ch.ringCount;
+    const end = start + count - 1;
+
+    // 3a. Ring centers (Catmull-Rom in Three space) & radii
+    for (let r = start; r <= end; r++) {
+      const i0 = c0[r] * 3;
+      const i1 = c1[r] * 3;
+      const i2 = c2[r] * 3;
+      const i3 = c3[r] * 3;
+      const a0 = w0[r];
+      const a1 = w1[r];
+      const a2 = w2[r];
+      const a3 = w3[r];
+      const r3 = r * 3;
+      // LPS -> Three: (x, z, -y)
+      C[r3] = src[i0] * a0 + src[i1] * a1 + src[i2] * a2 + src[i3] * a3;
+      C[r3 + 1] = src[i0 + 2] * a0 + src[i1 + 2] * a1 + src[i2 + 2] * a2 + src[i3 + 2] * a3;
+      C[r3 + 2] = -(src[i0 + 1] * a0 + src[i1 + 1] * a1 + src[i2 + 1] * a2 + src[i3 + 1] * a3);
+
+      const t = rT[r];
+      const m1 = nodeRadiusMul ? nodeRadiusMul[c1[r]] : 1;
+      const m2 = nodeRadiusMul ? nodeRadiusMul[c2[r]] : 1;
+      R[r] = (rad1[r] * m1 * (1 - t) + rad2[r] * m2 * t) * radiusScale;
+    }
+
+    // 3b. Smooth central-difference unit tangents along the chain
+    let prevTx = 0;
+    let prevTy = 1;
+    let prevTz = 0;
+    for (let r = start; r <= end; r++) {
+      const rPrev = r > start ? r - 1 : r;
+      const rNext = r < end ? r + 1 : r;
+      const p3 = rPrev * 3;
+      const n3 = rNext * 3;
+      let tx = C[n3] - C[p3];
+      let ty = C[n3 + 1] - C[p3 + 1];
+      let tz = C[n3 + 2] - C[p3 + 2];
+      const tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
+      if (tl > 1e-5) {
+        tx /= tl;
+        ty /= tl;
+        tz /= tl;
+        prevTx = tx;
+        prevTy = ty;
+        prevTz = tz;
+      } else {
+        tx = prevTx;
+        ty = prevTy;
+        tz = prevTz;
+      }
+      const r3 = r * 3;
+      T[r3] = tx;
+      T[r3 + 1] = ty;
+      T[r3 + 2] = tz;
+    }
+
+    // 3c. Parallel-transported Bishop frame (U, V = T × U) along chain
+    const iu3 = ci * 3;
+    let ux = initU[iu3];
+    let uy = initU[iu3 + 1];
+    let uz = initU[iu3 + 2];
+    for (let r = start; r <= end; r++) {
+      const r3 = r * 3;
+      const tx = T[r3];
+      const ty = T[r3 + 1];
+      const tz = T[r3 + 2];
+      if (r > start) {
+        // Minimal-rotation Rodrigues transport from T[r-1] to T[r]
+        const p3 = r3 - 3;
+        const ptx = T[p3];
+        const pty = T[p3 + 1];
+        const ptz = T[p3 + 2];
+        const bx = pty * tz - ptz * ty;
+        const by = ptz * tx - ptx * tz;
+        const bz = ptx * ty - pty * tx;
+        const bl = Math.sqrt(bx * bx + by * by + bz * bz);
+        if (bl > 1e-5) {
+          const ax = bx / bl;
+          const ay = by / bl;
+          const az = bz / bl;
+          const cosA = clamp(ptx * tx + pty * ty + ptz * tz, -1, 1);
+          const sinA = bl;
+          const dotAU = ax * ux + ay * uy + az * uz;
+          const cx = ay * uz - az * uy;
+          const cy = az * ux - ax * uz;
+          const cz = ax * uy - ay * ux;
+          ux = ux * cosA + cx * sinA + ax * dotAU * (1 - cosA);
+          uy = uy * cosA + cy * sinA + ay * dotAU * (1 - cosA);
+          uz = uz * cosA + cz * sinA + az * dotAU * (1 - cosA);
+        }
+      }
+      // Gram-Schmidt orthogonalize U against T
+      const dotTU = ux * tx + uy * ty + uz * tz;
+      ux -= tx * dotTU;
+      uy -= ty * dotTU;
+      uz -= tz * dotTU;
+      let ul = Math.sqrt(ux * ux + uy * uy + uz * uz);
+      if (ul < 1e-4) {
+        if (Math.abs(ty) < 0.9) {
+          ux = -tz;
+          uy = 0;
+          uz = tx;
+        } else {
+          ux = 0;
+          uy = tz;
+          uz = -ty;
+        }
+        ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+      }
+      ux /= ul;
+      uy /= ul;
+      uz /= ul;
+      if (r === start) {
+        initU[iu3] = ux;
+        initU[iu3 + 1] = uy;
+        initU[iu3 + 2] = uz;
+      }
+      U[r3] = ux;
+      U[r3 + 1] = uy;
+      U[r3 + 2] = uz;
+      // V = T × U (right-handed (U, V, T) with U × V = +T)
+      V[r3] = ty * uz - tz * uy;
+      V[r3 + 1] = tz * ux - tx * uz;
+      V[r3 + 2] = tx * uy - ty * ux;
+    }
+
+    // 3d. Write ring vertex positions & smooth taper-adjusted outward normals
+    for (let r = start; r <= end; r++) {
+      const r3 = r * 3;
+      const cx = C[r3];
+      const cy = C[r3 + 1];
+      const cz = C[r3 + 2];
+      const rad = R[r];
+      const tx = T[r3];
+      const ty = T[r3 + 1];
+      const tz = T[r3 + 2];
+      const rux = U[r3];
+      const ruy = U[r3 + 1];
+      const ruz = U[r3 + 2];
+      const rvx = V[r3];
+      const rvy = V[r3 + 1];
+      const rvz = V[r3 + 2];
+
+      // Subtle taper slope dr/ds so tapered trunks & vasospasm pinches shade like smooth glass
+      const rPrev = r > start ? r - 1 : r;
+      const rNext = r < end ? r + 1 : r;
+      const ds = Math.hypot(
+        C[rNext * 3] - C[rPrev * 3],
+        C[rNext * 3 + 1] - C[rPrev * 3 + 1],
+        C[rNext * 3 + 2] - C[rPrev * 3 + 2]
+      );
+      const slope = ds > 0.05 ? clamp((R[rNext] - R[rPrev]) / ds, -0.45, 0.45) : 0;
+
+      let v3 = rBase[r] * 3;
+      for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+        const ca = RING_COS[s];
+        const sa = RING_SIN[s];
+        const rx = rux * ca + rvx * sa;
+        const ry = ruy * ca + rvy * sa;
+        const rz = ruz * ca + rvz * sa;
+        P[v3] = cx + rx * rad;
+        P[v3 + 1] = cy + ry * rad;
+        P[v3 + 2] = cz + rz * rad;
+
+        let nx = rx - tx * slope;
+        let ny = ry - ty * slope;
+        let nz = rz - tz * slope;
+        const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+        Nn[v3] = nx / nl;
+        Nn[v3 + 1] = ny / nl;
+        Nn[v3 + 2] = nz / nl;
+        v3 += 3;
+      }
+    }
+
+    // 3e. Update terminal leaf hemisphere dome cap
+    if (ch.tipCapBaseVert >= 0) {
+      const r3 = end * 3;
+      const cx = C[r3];
+      const cy = C[r3 + 1];
+      const cz = C[r3 + 2];
+      const rad = R[end];
+      const tx = T[r3];
+      const ty = T[r3 + 1];
+      const tz = T[r3 + 2];
+      const rux = U[r3];
+      const ruy = U[r3 + 1];
+      const ruz = U[r3 + 2];
+      const rvx = V[r3];
+      const rvy = V[r3 + 1];
+      const rvz = V[r3 + 2];
+      let v3 = ch.tipCapBaseVert * 3;
+      for (let lat = 0; lat < CAP_LAT_RINGS; lat++) {
+        const cp = CAP_PHI_COS[lat];
+        const sp = CAP_PHI_SIN[lat];
+        for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+          const ca = RING_COS[s];
+          const sa = RING_SIN[s];
+          const nx = (rux * ca + rvx * sa) * cp + tx * sp;
+          const ny = (ruy * ca + rvy * sa) * cp + ty * sp;
+          const nz = (ruz * ca + rvz * sa) * cp + tz * sp;
+          P[v3] = cx + nx * rad;
+          P[v3 + 1] = cy + ny * rad;
+          P[v3 + 2] = cz + nz * rad;
+          Nn[v3] = nx;
+          Nn[v3 + 1] = ny;
+          Nn[v3 + 2] = nz;
+          v3 += 3;
+        }
+      }
+      P[v3] = cx + tx * rad;
+      P[v3 + 1] = cy + ty * rad;
+      P[v3 + 2] = cz + tz * rad;
+      Nn[v3] = tx;
+      Nn[v3 + 1] = ty;
+      Nn[v3 + 2] = tz;
+    }
+
+    // 3f. Update proximal root dome cap
+    if (ch.rootCapBaseVert >= 0) {
+      const r3 = start * 3;
+      const cx = C[r3];
+      const cy = C[r3 + 1];
+      const cz = C[r3 + 2];
+      const rad = R[start];
+      const tx = -T[r3];
+      const ty = -T[r3 + 1];
+      const tz = -T[r3 + 2];
+      const rux = U[r3];
+      const ruy = U[r3 + 1];
+      const ruz = U[r3 + 2];
+      const rvx = V[r3];
+      const rvy = V[r3 + 1];
+      const rvz = V[r3 + 2];
+      let v3 = ch.rootCapBaseVert * 3;
+      for (let lat = 0; lat < CAP_LAT_RINGS; lat++) {
+        const cp = CAP_PHI_COS[lat];
+        const sp = CAP_PHI_SIN[lat];
+        for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+          const ca = RING_COS[s];
+          const sa = RING_SIN[s];
+          const nx = (rux * ca + rvx * sa) * cp + tx * sp;
+          const ny = (ruy * ca + rvy * sa) * cp + ty * sp;
+          const nz = (ruz * ca + rvz * sa) * cp + tz * sp;
+          P[v3] = cx + nx * rad;
+          P[v3 + 1] = cy + ny * rad;
+          P[v3 + 2] = cz + nz * rad;
+          Nn[v3] = nx;
+          Nn[v3 + 1] = ny;
+          Nn[v3 + 2] = nz;
+          v3 += 3;
+        }
+      }
+      P[v3] = cx + tx * rad;
+      P[v3 + 1] = cy + ty * rad;
+      P[v3 + 2] = cz + tz * rad;
+      Nn[v3] = tx;
+      Nn[v3 + 1] = ty;
+      Nn[v3 + 2] = tz;
+    }
+  }
+
+  // 4. Live Directional Endothelial Wall Tenting / Bulging from wallContacts
+  if (contactCount > 0) {
+    for (let ci = 0; ci < chains.length; ci++) {
+      const ch = chains[ci];
+      const start = ch.ringStart;
+      const end = start + ch.ringCount - 1;
+      for (let r = start; r <= end; r++) {
+        const r3 = r * 3;
+        const cx = C[r3];
+        const cy = C[r3 + 1];
+        const cz = C[r3 + 2];
+        const rad = R[r];
+        const rux = U[r3];
+        const ruy = U[r3 + 1];
+        const ruz = U[r3 + 2];
+        const rvx = V[r3];
+        const rvy = V[r3 + 1];
+        const rvz = V[r3 + 2];
+        const baseVert = rBase[r];
+
+        let ringHit = false;
+        for (let k = 0; k < contactCount; k++) {
+          const o = k * 9;
+          const cpx = sc[o];
+          const cpy = sc[o + 1];
+          const cpz = sc[o + 2];
+          const rInf = sc[o + 7];
+          const bound = rInf + rad + 0.8;
+          const dcx = cx - cpx;
+          const dcy = cy - cpy;
+          const dcz = cz - cpz;
+          if (dcx * dcx + dcy * dcy + dcz * dcz > bound * bound) continue;
+
+          const cnx = sc[o + 3];
+          const cny = sc[o + 4];
+          const cnz = sc[o + 5];
+          const bulgeMm = sc[o + 6];
+          const strainVal = sc[o + 8];
+          const invRInf = 1 / rInf;
+
+          for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+            const ca = RING_COS[s];
+            const sa = RING_SIN[s];
+            const rx = rux * ca + rvx * sa;
+            const ry = ruy * ca + rvy * sa;
+            const rz = ruz * ca + rvz * sa;
+            const nd = rx * cnx + ry * cny + rz * cnz;
+            if (nd <= 0) continue;
+
+            const v = baseVert + s;
+            const v3 = v * 3;
+            const dx = P[v3] - cpx;
+            const dy = P[v3 + 1] - cpy;
+            const dz = P[v3 + 2] - cpz;
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist >= rInf) continue;
+
+            // w_spatial = smoothstep(1, 0, dist / R_inf)^2
+            const u = 1 - dist * invRInf;
+            const sm = u * u * (3 - 2 * u);
+            const wSpatial = sm * sm;
+            // w_dir = pow(max(0, dot(ringRadialDir, contact.normal)), 1.25)
+            const wDir = Math.pow(nd, 1.25);
+            const w = wSpatial * wDir;
+            if (w < 1e-4) continue;
+
+            const disp = bulgeMm * w;
+            P[v3] += cnx * disp;
+            P[v3 + 1] += cny * disp;
+            P[v3 + 2] += cnz * disp;
+            const nextStrain = B[v] + strainVal * w;
+            B[v] = nextStrain > 1 ? 1 : nextStrain;
+            ringHit = true;
+          }
+        }
+
+        if (ringHit) {
+          bulged[r] = 1;
+          if (r > start) bulged[r - 1] = 1;
+          if (r < end) bulged[r + 1] = 1;
+        }
+      }
+    }
+
+    // 4b. Recompute smooth vertex normals across bulged rings + 1-ring axial neighbors
+    for (let ci = 0; ci < chains.length; ci++) {
+      const ch = chains[ci];
+      const start = ch.ringStart;
+      const end = start + ch.ringCount - 1;
+      for (let r = start; r <= end; r++) {
+        if (!bulged[r]) continue;
+        const rPrev = r > start ? r - 1 : r;
+        const rNext = r < end ? r + 1 : r;
+        const bCur = rBase[r];
+        const bPrev = rBase[rPrev];
+        const bNext = rBase[rNext];
+        for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+          const sPrev = (s + TREE_RADIAL_SEGS - 1) % TREE_RADIAL_SEGS;
+          const sNext = (s + 1) % TREE_RADIAL_SEGS;
+          const vp3 = (bCur + sPrev) * 3;
+          const vn3 = (bCur + sNext) * 3;
+          const ap3 = (bPrev + s) * 3;
+          const an3 = (bNext + s) * 3;
+          // tCirc = P(r, sNext) - P(r, sPrev), tAx = P(rNext, s) - P(rPrev, s)
+          const tcx = P[vn3] - P[vp3];
+          const tcy = P[vn3 + 1] - P[vp3 + 1];
+          const tcz = P[vn3 + 2] - P[vp3 + 2];
+          const tax = P[an3] - P[ap3];
+          const tay = P[an3 + 1] - P[ap3 + 1];
+          const taz = P[an3 + 2] - P[ap3 + 2];
+          // Outward normal = normalize(tCirc × tAx)
+          const nx = tcy * taz - tcz * tay;
+          const ny = tcz * tax - tcx * taz;
+          const nz = tcx * tay - tcy * tax;
+          const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+          if (nl > 1e-6) {
+            const v3 = (bCur + s) * 3;
+            Nn[v3] = nx / nl;
+            Nn[v3 + 1] = ny / nl;
+            Nn[v3 + 2] = nz / nl;
+          }
+        }
+      }
+    }
+    build.hadWallBulge = true;
+    bulgeAttr.needsUpdate = true;
+  } else if (build.hadWallBulge) {
+    build.hadWallBulge = false;
+    bulgeAttr.needsUpdate = true;
   }
 
   posAttr.needsUpdate = true;
   nrmAttr.needsUpdate = true;
 }
+
+/**
+ * Pass 1 depth-prepass shader (identical vertex transform to Pass 2 Fresnel glass so
+ * front outer wall depth matches with zero Z-fighting across all GPUs & SwiftShader).
+ */
+const VESSEL_DEPTH_VERT = /* glsl */ `
+void main() {
+  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mvPos;
+}
+`;
+
+const VESSEL_DEPTH_FRAG = /* glsl */ `
+void main() {
+  gl_FragColor = vec4(0.0);
+}
+`;
+
+/**
+ * Pass 2 Medical Fresnel Glass Endothelium Shader (Siemens syngo 3DRA / Philips VesselNavigator).
+ * Crystal-clear lumen interior with luminous Fresnel silhouette, dual-key glossy specular sheen,
+ * and localized golden-amber endothelial tenting glow when devices push the wall.
+ */
+const VESSEL_GLASS_VERT = /* glsl */ `
+attribute vec3 aColor;
+attribute float aBulgeStrain;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+varying vec3 vColor;
+varying float vBulge;
+void main() {
+  vColor = aColor;
+  vBulge = aBulgeStrain;
+  vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+  vNormalView = normalize(normalMatrix * normal);
+  vViewDir = normalize(-mvPos.xyz);
+  gl_Position = projectionMatrix * mvPos;
+}
+`;
+
+const VESSEL_GLASS_FRAG = /* glsl */ `
+uniform float uInteriorAlpha;
+uniform float uRimAlpha;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+varying vec3 vColor;
+varying float vBulge;
+void main() {
+  vec3 N = normalize(vNormalView);
+  vec3 V = normalize(vViewDir);
+  float ndv = clamp(dot(N, V), 0.0, 1.0);
+
+  // View-dependent Fresnel glass rim (pow 2.25)
+  float fresnel = pow(1.0 - ndv, 2.25);
+  float coreWrap = 0.44 + 0.56 * ndv;
+
+  // Dual-key medical studio lighting anchored in view space
+  vec3 L1 = normalize(vec3(0.46, 0.72, 0.52));
+  vec3 L2 = normalize(vec3(-0.58, -0.30, 0.76));
+  float diff1 = max(dot(N, L1), 0.0);
+  float diff2 = max(dot(N, L2), 0.0);
+
+  vec3 H1 = normalize(L1 + V);
+  vec3 H2 = normalize(L2 + V);
+  float spec1 = pow(max(dot(N, H1), 0.0), 64.0) * 0.64;
+  float spec2 = pow(max(dot(N, H2), 0.0), 32.0) * 0.24;
+
+  vec3 baseCol = vColor;
+  vec3 rimTint = mix(baseCol * 1.24 + vec3(0.08, 0.06, 0.09), vec3(0.84, 0.91, 0.98), 0.26);
+
+  // Warm golden-amber endothelial tenting glow at active wall-bulge contacts
+  float b = clamp(vBulge, 0.0, 1.0);
+  vec3 bulgeAmber = vec3(0.96, 0.68, 0.18);
+  baseCol = mix(baseCol, bulgeAmber, b * 0.58);
+  rimTint = mix(rimTint, vec3(1.0, 0.80, 0.34), b * 0.72);
+
+  vec3 lit = baseCol * (0.44 + 0.54 * diff1 + 0.22 * diff2) * coreWrap;
+  lit = mix(lit, rimTint, fresnel * 0.74);
+  lit += vec3(0.92, 0.96, 1.0) * spec1 + vec3(0.76, 0.88, 0.98) * spec2;
+  lit += bulgeAmber * (b * (0.28 + 0.38 * fresnel));
+
+  float alpha = mix(uInteriorAlpha, uRimAlpha, fresnel);
+  alpha = clamp(alpha + spec1 * 0.34 + b * 0.22, 0.0, 0.96);
+
+  gl_FragColor = vec4(min(lit, vec3(1.0)), alpha);
+}
+`;
 
 /**
  * Normalized systolic pressure pulse 0..1 from cardiac phase 0..1
@@ -569,7 +1212,7 @@ function buildVenousSinusGroup(graph: VascularGraph, material: THREE.Material): 
   return group;
 }
 
-/** Soft round GPU particle sprite shader (per-particle RGBA, size & luminous core). */
+/** Sleek micro-flow GPU particle sprite shader (crisp pinpoint streamlines, never blotchy). */
 const PARTICLE_VERT = /* glsl */ `
 attribute vec4 aColor;
 attribute float aSize;
@@ -581,7 +1224,7 @@ void main() {
   vColor = aColor;
   vGlow = aGlow;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
-  gl_PointSize = clamp(aSize * uScale / max(1.0, -mv.z), 1.5, 28.0);
+  gl_PointSize = clamp(aSize * uScale / max(1.0, -mv.z), 1.4, 9.5);
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -591,12 +1234,12 @@ varying vec4 vColor;
 varying float vGlow;
 void main() {
   vec2 c = gl_PointCoord - vec2(0.5);
-  float d = length(c) * 2.0;
-  if (d > 1.0) discard;
-  float disc = 1.0 - smoothstep(0.55, 1.0, d);
-  float core = 1.0 - smoothstep(0.0, 0.45, d);
+  float d2 = dot(c, c) * 4.0;
+  if (d2 > 1.0) discard;
+  float falloff = exp(-d2 * 3.4);
+  float core = exp(-d2 * 9.5);
   vec3 col = vColor.rgb + vec3(core * vGlow);
-  gl_FragColor = vec4(min(col, vec3(1.0)), vColor.a * disc);
+  gl_FragColor = vec4(min(col, vec3(1.0)), vColor.a * falloff);
 }
 `;
 
@@ -857,25 +1500,259 @@ function buildCArmFrustumGroup(colorHex: number): {
 }
 
 /**
- * Helper to create a smooth 3D tube geometry along a device's `curvePoints`.
+ * Helper to create a smooth rounded-end organic capsule tube along `pts` (used for the thrombus plug
+ * so both proximal & distal clot menisci look rounded and anatomical even at 10x macro zoom).
  */
-function buildDeviceTubeGeometry(
+function buildRoundedClotTubeGeometry(
   pts: Vec3[],
   radiusMm: number,
-  radialSegments = 8
+  radialSegments = 16
 ): THREE.BufferGeometry | null {
   if (pts.length < 2) return null;
   const vecs: THREE.Vector3[] = [];
   for (let i = 0; i < pts.length; i++) {
     const v = lpsToThree(pts[i]);
-    if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > 0.04) {
+    if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > 0.02) {
+      vecs.push(v);
+    }
+  }
+  if (vecs.length < 2) return null;
+  const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.35);
+  const tubularSegs = clamp(vecs.length * 4, 16, 64);
+  const frames = curve.computeFrenetFrames(tubularSegs, false);
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const pt = new THREE.Vector3();
+
+  // Build smooth hemisphere dome caps at both ends + subtly undulating organic body rings
+  const capRings = 5;
+  const ringData: Array<{ cx: number; cy: number; cz: number; nx: number[]; ny: number[]; nz: number[]; r: number }> = [];
+
+  const pushRing = (
+    center: THREE.Vector3,
+    N: THREE.Vector3,
+    B: THREE.Vector3,
+    T: THREE.Vector3,
+    rad: number,
+    axialNormalBias: number
+  ) => {
+    const base = positions.length / 3;
+    for (let s = 0; s < radialSegments; s++) {
+      const a = (s / radialSegments) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const rdx = N.x * ca + B.x * sa;
+      const rdy = N.y * ca + B.y * sa;
+      const rdz = N.z * ca + B.z * sa;
+      positions.push(center.x + rdx * rad, center.y + rdy * rad, center.z + rdz * rad);
+      let nnx = rdx * Math.sqrt(Math.max(0, 1 - axialNormalBias * axialNormalBias)) + T.x * axialNormalBias;
+      let nny = rdy * Math.sqrt(Math.max(0, 1 - axialNormalBias * axialNormalBias)) + T.y * axialNormalBias;
+      let nnz = rdz * Math.sqrt(Math.max(0, 1 - axialNormalBias * axialNormalBias)) + T.z * axialNormalBias;
+      const nl = Math.hypot(nnx, nny, nnz) || 1;
+      normals.push(nnx / nl, nny / nl, nnz / nl);
+    }
+    return base;
+  };
+  void ringData;
+
+  const ringBases: number[] = [];
+  const pStart = curve.getPointAt(0, new THREE.Vector3());
+  const T0 = frames.tangents[0];
+  const N0 = frames.normals[0];
+  const B0 = frames.binormals[0];
+  for (let c = capRings; c >= 1; c--) {
+    const phi = (c / capRings) * (Math.PI * 0.5);
+    const ringC = pStart.clone().addScaledVector(T0, -Math.sin(phi) * radiusMm * 0.72);
+    ringBases.push(pushRing(ringC, N0, B0, T0, Math.max(0.04, Math.cos(phi) * radiusMm), -Math.sin(phi)));
+  }
+
+  for (let i = 0; i <= tubularSegs; i++) {
+    const u = i / tubularSegs;
+    curve.getPointAt(u, pt);
+    // Subtle organic fibrin lobulation along clot body
+    const organicMul = 1.0 + 0.055 * Math.sin(u * Math.PI * 3.0);
+    ringBases.push(pushRing(pt, frames.normals[i], frames.binormals[i], frames.tangents[i], radiusMm * organicMul, 0));
+  }
+
+  const pEnd = curve.getPointAt(1, new THREE.Vector3());
+  const T1 = frames.tangents[tubularSegs];
+  const N1 = frames.normals[tubularSegs];
+  const B1 = frames.binormals[tubularSegs];
+  for (let c = 1; c <= capRings; c++) {
+    const phi = (c / capRings) * (Math.PI * 0.5);
+    const ringC = pEnd.clone().addScaledVector(T1, Math.sin(phi) * radiusMm * 0.72);
+    ringBases.push(pushRing(ringC, N1, B1, T1, Math.max(0.04, Math.cos(phi) * radiusMm), Math.sin(phi)));
+  }
+
+  for (let r = 0; r < ringBases.length - 1; r++) {
+    const b0 = ringBases[r];
+    const b1 = ringBases[r + 1];
+    for (let s = 0; s < radialSegments; s++) {
+      const sNext = (s + 1) % radialSegments;
+      indices.push(b0 + s, b0 + sNext, b1 + s, b0 + sNext, b1 + sNext, b1 + s);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Build ONE single seamless 12-sided welded Catmull-Rom wire tube spanning the full shaft AND
+ * the tapered platinum-gold J-tip (zero seam/V-notch at the shaft-to-J-tip junction!).
+ */
+function buildContinuousWireGeometry(
+  shaftPts: Vec3[],
+  jTipPts: Vec3[],
+  shaftRadiusMm = 0.35,
+  tipRadiusMm = 0.23,
+  radialSegments = 12
+): THREE.BufferGeometry | null {
+  const vecs: THREE.Vector3[] = [];
+  const pushClean = (p: Vec3, minDistSq: number) => {
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) return;
+    const v = lpsToThree(p);
+    if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > minDistSq) {
+      vecs.push(v);
+    }
+  };
+  for (let i = 0; i < shaftPts.length; i++) pushClean(shaftPts[i], 0.02);
+  const shaftEndIdx = Math.max(0, vecs.length - 1);
+  for (let i = 1; i < jTipPts.length; i++) pushClean(jTipPts[i], 0.0025);
+  if (vecs.length < 2) return null;
+
+  const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.25);
+  const tubularSegs = clamp(vecs.length * 3, 28, 190);
+  const frames = curve.computeFrenetFrames(tubularSegs, false);
+  const taperStartU = clamp((shaftEndIdx / Math.max(1, vecs.length - 1)) * 0.96, 0.5, 0.96);
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const pt = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegs; i++) {
+    const u = i / tubularSegs;
+    curve.getPointAt(u, pt);
+    const N = frames.normals[i];
+    const B = frames.binormals[i];
+    const jU = u > taperStartU ? clamp((u - taperStartU) / Math.max(1e-4, 1 - taperStartU), 0, 1) : 0;
+    const rad = shaftRadiusMm + (tipRadiusMm - shaftRadiusMm) * (jU * jU);
+    for (let s = 0; s < radialSegments; s++) {
+      const a = (s / radialSegments) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const nx = N.x * ca + B.x * sa;
+      const ny = N.y * ca + B.y * sa;
+      const nz = N.z * ca + B.z * sa;
+      positions.push(pt.x + nx * rad, pt.y + ny * rad, pt.z + nz * rad);
+      normals.push(nx, ny, nz);
+    }
+  }
+
+  for (let i = 0; i < tubularSegs; i++) {
+    const b0 = i * radialSegments;
+    const b1 = (i + 1) * radialSegments;
+    for (let s = 0; s < radialSegments; s++) {
+      const sNext = (s + 1) % radialSegments;
+      indices.push(b0 + s, b0 + sNext, b1 + s, b0 + sNext, b1 + sNext, b1 + s);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Helper to create a smooth 12-sided Catmull-Rom 3D tube geometry along a device's `curvePoints`.
+ */
+function buildDeviceTubeGeometry(
+  pts: Vec3[],
+  radiusMm: number,
+  radialSegments = 12
+): THREE.BufferGeometry | null {
+  if (pts.length < 2) return null;
+  const vecs: THREE.Vector3[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const v = lpsToThree(pts[i]);
+    if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > 0.02) {
       vecs.push(v);
     }
   }
   if (vecs.length < 2) return null;
   const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.25);
-  const tubularSegs = clamp(vecs.length * 2, 12, 110);
+  const tubularSegs = clamp(vecs.length * 3, 18, 160);
   return new THREE.TubeGeometry(curve, tubularSegs, radiusMm, radialSegments, false);
+}
+
+/**
+ * Build a smooth 12-sided tapered platinum-gold J-tip tube along `pts` (from `wire.jTipPoints`),
+ * smoothly tapering from `baseRadiusMm` at the wire junction down to `tipRadiusMm` at the atraumatic tip.
+ */
+function buildTaperedJTipGeometry(
+  pts: Vec3[],
+  baseRadiusMm = 0.36,
+  tipRadiusMm = 0.24,
+  radialSegments = 12
+): THREE.BufferGeometry | null {
+  if (pts.length < 2) return null;
+  const vecs: THREE.Vector3[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) continue;
+    const v = lpsToThree(p);
+    if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > 0.0025) {
+      vecs.push(v);
+    }
+  }
+  if (vecs.length < 2) return null;
+  const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.3);
+  const tubularSegs = 18;
+  const frames = curve.computeFrenetFrames(tubularSegs, false);
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const pt = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegs; i++) {
+    const u = i / tubularSegs;
+    curve.getPointAt(u, pt);
+    const N = frames.normals[i];
+    const B = frames.binormals[i];
+    const rad = baseRadiusMm + (tipRadiusMm - baseRadiusMm) * (u * u);
+    for (let s = 0; s < radialSegments; s++) {
+      const a = (s / radialSegments) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const nx = N.x * ca + B.x * sa;
+      const ny = N.y * ca + B.y * sa;
+      const nz = N.z * ca + B.z * sa;
+      positions.push(pt.x + nx * rad, pt.y + ny * rad, pt.z + nz * rad);
+      normals.push(nx, ny, nz);
+    }
+  }
+
+  for (let i = 0; i < tubularSegs; i++) {
+    const b0 = i * radialSegments;
+    const b1 = (i + 1) * radialSegments;
+    for (let s = 0; s < radialSegments; s++) {
+      const sNext = (s + 1) % radialSegments;
+      indices.push(b0 + s, b0 + sNext, b1 + s, b0 + sNext, b1 + sNext, b1 + s);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
 }
 
 /**
@@ -1096,6 +1973,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     x: number;
     y: number;
   } | null>(null);
+  const [showFlow, setShowFlow] = useState(true);
 
   // Synced refs for animation loop & pointer handlers without rebuilding WebGL context
   const simRef = useRef(simState);
@@ -1104,6 +1982,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
   const onSelectNodeRef = useRef(onSelectVesselNode);
   const showRaysRef = useRef(showCArmRays);
   const thresholdRef = useRef(highlightThresholdHu);
+  const showFlowRef = useRef(showFlow);
 
   simRef.current = simState;
   clotNodeIdRef.current = clotNodeId;
@@ -1111,6 +1990,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
   onSelectNodeRef.current = onSelectVesselNode;
   showRaysRef.current = showCArmRays;
   thresholdRef.current = highlightThresholdHu;
+  showFlowRef.current = showFlow;
 
   // Spherical orbit camera state ref (accessible to reset button too)
   const orbitRef = useRef({
@@ -1264,24 +2144,46 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     scene.add(craniumGroup);
 
     // -------------------------------------------------------------------------
-    // 4. Smooth Tubular 3D Vascular Tree (Vertex-Colored for Live Perfusion)
+    // 4. Two-Pass Depth-Prepass Medical Fresnel Glass Vascular Tree
+    //    Pass 1 (renderOrder 11): writes closest front outer wall depth ONLY
+    //    Pass 2 (renderOrder 12): renders Fresnel glass endothelium (LessEqualDepth)
+    //    Internal devices, clot & flow streamlines render at renderOrder 1..10 so
+    //    catheters/J-tip/clot shine crystal-clear inside zero-artifact glass walls!
     // -------------------------------------------------------------------------
     const treeBuild = buildVascularTreeGeometry(graph);
     const hasSim = Boolean(simRef.current);
 
-    const vesselMaterial = new THREE.MeshPhongMaterial({
-      vertexColors: true,
-      emissive: new THREE.Color(0x1f0a14),
-      emissiveIntensity: hasSim ? 0.35 : 0.65,
-      shininess: 96,
-      specular: new THREE.Color(0xbbe6f8),
+    const vesselDepthMaterial = new THREE.ShaderMaterial({
+      vertexShader: VESSEL_DEPTH_VERT,
+      fragmentShader: VESSEL_DEPTH_FRAG,
+      colorWrite: false,
+      depthWrite: true,
+      depthTest: true,
+      side: THREE.FrontSide,
+      polygonOffset: true,
+      polygonOffsetFactor: 0.25,
+      polygonOffsetUnits: 1.0,
+    });
+    const vesselDepthMesh = new THREE.Mesh(treeBuild.geometry, vesselDepthMaterial);
+    vesselDepthMesh.renderOrder = 11;
+    vesselDepthMesh.frustumCulled = false;
+    scene.add(vesselDepthMesh);
+
+    const vesselMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uInteriorAlpha: { value: hasSim ? 0.19 : 0.52 },
+        uRimAlpha: { value: hasSim ? 0.80 : 0.94 },
+      },
+      vertexShader: VESSEL_GLASS_VERT,
+      fragmentShader: VESSEL_GLASS_FRAG,
       transparent: true,
-      opacity: hasSim ? 0.5 : 0.92,
-      depthWrite: !hasSim,
+      depthTest: true,
+      depthFunc: THREE.LessEqualDepth,
+      depthWrite: false,
       side: THREE.FrontSide,
     });
     const vesselMesh = new THREE.Mesh(treeBuild.geometry, vesselMaterial);
-    vesselMesh.renderOrder = 2;
+    vesselMesh.renderOrder = 12;
     // Live deformation moves vertices every frame; skip stale bounding-sphere culling
     vesselMesh.frustumCulled = false;
     scene.add(vesselMesh);
@@ -1578,9 +2480,23 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     wireMesh.renderOrder = 7;
     devicesGroup.add(wireMesh);
 
-    const wireJTipMesh = new THREE.Mesh(new THREE.BufferGeometry(), wireMat);
+    const wireJTipMat = new THREE.MeshPhongMaterial({
+      color: 0xfde047,
+      emissive: 0xca8a04,
+      emissiveIntensity: 0.45,
+      shininess: 145,
+    });
+    const wireJTipMesh = new THREE.Mesh(new THREE.BufferGeometry(), wireJTipMat);
     wireJTipMesh.renderOrder = 8;
     devicesGroup.add(wireJTipMesh);
+
+    const wireJTipCapMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 12, 10),
+      wireJTipMat
+    );
+    wireJTipCapMesh.visible = false;
+    wireJTipCapMesh.renderOrder = 8;
+    devicesGroup.add(wireJTipCapMesh);
 
     const stentLineMat = new THREE.LineBasicMaterial({
       color: 0xf8fafc,
@@ -1614,10 +2530,10 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
       new THREE.BufferAttribute(particleColors, 3)
     );
     const particleMat = new THREE.PointsMaterial({
-      size: 2.8,
+      size: 1.35,
       vertexColors: true,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.62,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -1630,12 +2546,12 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     // -------------------------------------------------------------------------
     // Per-kind display colors (RGB), world-space sprite size (mm) and luminous core strength
     const KIND_RGB = [
-      0.74, 0.25, 0.3, // 0 RBC — soft matte crimson
-      0.84, 0.92, 1.0, // 1 Contrast — crisp luminous white-blue
-      1.0, 0.5, 0.2, // 2 Embolus — glowing amber-red
+      0.80, 0.30, 0.36, // 0 RBC — sleek micro-streamline crimson
+      0.86, 0.94, 1.0, // 1 Contrast — crisp luminous white-blue
+      1.0, 0.52, 0.22, // 2 Embolus — glowing amber-red
     ];
-    const KIND_SIZE = [1.35, 1.6, 3.1];
-    const KIND_GLOW = [0.0, 0.35, 0.45];
+    const KIND_SIZE = [0.58, 0.72, 1.55];
+    const KIND_GLOW = [0.0, 0.30, 0.42];
 
     let liveCapacity = 0;
     const liveGeo = new THREE.BufferGeometry();
@@ -1732,10 +2648,11 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
         const kRaw = d[s + 3];
         const kind = kRaw >= 1.5 ? 2 : kRaw >= 0.5 ? 1 : 0;
         const a = d[s + 4];
+        const aClamped = a > 0 ? (a < 1 ? a : 1) : 0;
         col[i * 4] = KIND_RGB[kind * 3];
         col[i * 4 + 1] = KIND_RGB[kind * 3 + 1];
         col[i * 4 + 2] = KIND_RGB[kind * 3 + 2];
-        col[i * 4 + 3] = a > 0 ? (a < 1 ? a : 1) : 0;
+        col[i * 4 + 3] = kind === 0 ? aClamped * 0.58 : aClamped * 0.88;
         size[i] = KIND_SIZE[kind];
         glow[i] = KIND_GLOW[kind];
       }
@@ -1948,17 +2865,16 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     const colorStrainCrimson = new THREE.Color(0xc0283c);
     const tmpStrainColor = new THREE.Color();
     const STRAIN_ONSET = 0.15;
-    // Flattened per-node vertex ranges with their deformation-buffer index (no Map iteration per update)
-    const colorEntries: Array<{ nid: string; idx: number; isEca: boolean; ranges: Array<[number, number]> }> = [];
-    for (const [nid, ranges] of treeBuild.nodeVertexRanges.entries()) {
-      const terr = graph.nodes[nid]?.territory;
-      colorEntries.push({
-        nid,
-        idx: treeBuild.nodeIndex.get(nid) ?? -1,
-        isEca: terr === 'right_eca' || terr === 'left_eca',
-        ranges,
-      });
+    // Preallocated per-node RGB buffer for smooth per-ring linear color interpolation across subdivided rings
+    const nodeColorBuf = new Float32Array(Math.max(1, nodeCount) * 3);
+    const nodeIsEca = new Uint8Array(Math.max(1, nodeCount));
+    for (let i = 0; i < nodeCount; i++) {
+      const terr = graph.nodes[nodeIds[i]]?.territory;
+      nodeIsEca[i] = terr === 'right_eca' || terr === 'left_eca' ? 1 : 0;
     }
+
+    const ptHash = (p: Vec3 | undefined): string =>
+      p ? `${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}` : '';
 
     const swapGeometry = (
       mesh: THREE.Mesh | THREE.LineSegments,
@@ -1996,18 +2912,16 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
 
       const sim = simRef.current;
 
-      // Adjust vessel translucency & emissive depending on live sim vs Case Studio mode
-      const targetOpacity = sim ? 0.5 : 0.92;
-      const targetEmissive = sim ? 0.35 : 0.65;
-      if (Math.abs(vesselMaterial.opacity - targetOpacity) > 0.01) {
-        vesselMaterial.opacity = targetOpacity;
-        vesselMaterial.emissiveIntensity = targetEmissive;
-        vesselMaterial.depthWrite = !sim;
-        vesselMaterial.needsUpdate = true;
+      // Adjust Fresnel glass interior/rim opacity depending on live Angio Suite vs Case Studio mode
+      const targetIntAlpha = sim ? 0.19 : 0.52;
+      const targetRimAlpha = sim ? 0.80 : 0.94;
+      if (Math.abs(vesselMaterial.uniforms.uInteriorAlpha.value - targetIntAlpha) > 0.005) {
+        vesselMaterial.uniforms.uInteriorAlpha.value = targetIntAlpha;
+        vesselMaterial.uniforms.uRimAlpha.value = targetRimAlpha;
       }
 
       // -----------------------------------------------------------------------
-      // Live Deformable Arteries + Dynamic Vasospasm Constriction (allocation-free)
+      // Live Deformable Arteries + Dynamic Vasospasm Constriction + Wall Bulges
       // -----------------------------------------------------------------------
       const spasm = sim?.vasospasm;
       const hasSpasm = Boolean(
@@ -2051,28 +2965,55 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
           deform.positions.length === nodeCount * 3 &&
           nodeCount > 0
       );
+      const wallContacts = deform?.wallContacts;
       if (deform && deformValid) {
         const dp = deform.positions;
         const phase = Number.isFinite(deform.cardiacPhase) ? deform.cardiacPhase : 0;
-        let sig = phase * 7919.0 + (Number.isFinite(deform.maxShiftMm) ? deform.maxShiftMm : 0) * 131.0;
+        let sig =
+          phase * 7919.0 +
+          (Number.isFinite(deform.maxShiftMm) ? deform.maxShiftMm : 0) * 131.0 +
+          (Number.isFinite(deform.maxWallBulgeMm) ? deform.maxWallBulgeMm! : 0) * 997.0;
         for (let i = 0; i < nodeCount; i += deformSampleStride) {
           const k = i * 3;
           sig += dp[k] * 1.13 + dp[k + 1] * 2.71 + dp[k + 2] * 3.37;
+        }
+        if (wallContacts && wallContacts.length > 0) {
+          sig += wallContacts.length * 419.0;
+          for (let k = 0; k < wallContacts.length; k++) {
+            const wc = wallContacts[k];
+            if (!wc) continue;
+            sig +=
+              (wc.position.x * 1.7 + wc.position.y * 2.3 + wc.position.z * 3.1) * 5.0 +
+              wc.bulgeMm * 521.0 +
+              wc.strain * 89.0;
+          }
         }
         if (!Number.isFinite(sig)) sig = 0;
         if (spasmChanged || activeDeformSrc !== dp || Math.abs(sig - lastDeformSig) > 1e-4) {
           lastDeformSig = sig;
           activeDeformSrc = dp;
           const radiusScale = 1 + 0.045 * systolicPulse(phase);
-          applyTreeDeformation(treeBuild, dp, radiusScale, hasSpasm ? spasmRadiusMul : null);
+          applyTreeDeformation(
+            treeBuild,
+            dp,
+            radiusScale,
+            hasSpasm ? spasmRadiusMul : null,
+            wallContacts
+          );
           updateCenterLines();
           deformEpoch++;
         }
-      } else if (activeDeformSrc || spasmChanged) {
-        // Deformation disappeared or vasospasm changed on static rest-pose graph
+      } else if (activeDeformSrc || spasmChanged || (wallContacts && wallContacts.length > 0)) {
+        // Deformation disappeared or vasospasm/contacts changed on static rest-pose graph
         activeDeformSrc = null;
         lastDeformSig = NaN;
-        applyTreeDeformation(treeBuild, treeBuild.restLps, 1, hasSpasm ? spasmRadiusMul : null);
+        applyTreeDeformation(
+          treeBuild,
+          treeBuild.restLps,
+          1,
+          hasSpasm ? spasmRadiusMul : null,
+          wallContacts
+        );
         updateCenterLines();
         updatePickerFrom(treeBuild.restLps);
         deformEpoch++;
@@ -2094,7 +3035,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
           : null;
 
       // -----------------------------------------------------------------------
-      // Dirty-Checked Per-Vertex Perfusion, Contrast, Strain & Vasospasm Color Update
+      // Dirty-Checked Smooth Per-Ring Perfusion, Contrast, Strain & Vasospasm Color Update
       // -----------------------------------------------------------------------
       const previewClotId = clotNodeIdRef.current ?? clinicalCase.initialClotNodeId;
       const threshVal = thresholdRef.current;
@@ -2135,24 +3076,23 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
       if (colorChanged) {
         lastColorHash = colorHash;
         lastColorUpdateMs = nowMs;
-        const colAttr = treeBuild.geometry.getAttribute('color') as THREE.BufferAttribute;
+        const colAttr = treeBuild.geometry.getAttribute('aColor') as THREE.BufferAttribute;
+        const colArr = colAttr.array as Float32Array;
         const threshTint =
           threshVal !== undefined ? clamp((450 - threshVal) / 350, 0, 0.32) : 0;
 
-        for (let ce = 0; ce < colorEntries.length; ce++) {
-          const { nid, idx, isEca, ranges } = colorEntries[ce];
-          const baseArterial = isEca ? colorEca : colorPerfused;
+        // 1. Compute target RGB for each vascular graph node
+        for (let idx = 0; idx < nodeCount; idx++) {
+          const nid = nodeIds[idx];
+          const baseArterial = nodeIsEca[idx] ? colorEca : colorPerfused;
           if (sim) {
             const flow = sim.contrast.nodeFlowFactor[nid] ?? 1;
             const conc = sim.contrast.nodeConcentration[nid] ?? 0;
-            // Blend crisp steel-cyan (hypoperfused) -> vibrant luminous coral-red (perfused)
             tmpColor.copy(colorHypo).lerp(baseArterial, clamp(flow, 0, 1));
-            // Flash bright electric cyan during iodine contrast bolus
             if (conc > 0.05) {
               tmpColor.lerp(colorContrast, clamp(conc * 0.85, 0, 0.85));
             }
-            // Subtle amber/crimson wall-tension tint where XPBD traction strain is significant
-            if (strainArr && idx >= 0) {
+            if (strainArr) {
               const sv = strainArr[idx];
               if (sv > STRAIN_ONSET) {
                 const t = clamp((sv - STRAIN_ONSET) / 0.6, 0, 1);
@@ -2160,8 +3100,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
                 tmpColor.lerp(tmpStrainColor, 0.18 + 0.4 * t);
               }
             }
-            // Calm amber luminal tint over segments constricted by mechanical vasospasm
-            if (hasSpasm && idx >= 0 && spasmRadiusMul[idx] < 0.96) {
+            if (hasSpasm && spasmRadiusMul[idx] < 0.96) {
               const spAmt = clamp((1 - spasmRadiusMul[idx]) / 0.5, 0, 1);
               tmpColor.lerp(colorSpasmAmber, 0.38 + 0.36 * spAmt);
             }
@@ -2172,11 +3111,60 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
               tmpColor.lerp(colorThresholdGlow, threshTint);
             }
           }
+          const k3 = idx * 3;
+          nodeColorBuf[k3] = tmpColor.r;
+          nodeColorBuf[k3 + 1] = tmpColor.g;
+          nodeColorBuf[k3 + 2] = tmpColor.b;
+        }
 
-          for (let r = 0; r < ranges.length; r++) {
-            const [start, count] = ranges[r];
-            for (let k = start; k < start + count; k++) {
-              colAttr.setXYZ(k, tmpColor.r, tmpColor.g, tmpColor.b);
+        // 2. Smoothly interpolate per-ring RGB across all subdivided rings & terminal caps
+        const c1Arr = treeBuild.ringCtrl1;
+        const c2Arr = treeBuild.ringCtrl2;
+        const tArr = treeBuild.ringT;
+        const rBaseArr = treeBuild.ringBaseVert;
+        for (let r = 0; r < treeBuild.totalRings; r++) {
+          const a3 = c1Arr[r] * 3;
+          const b3 = c2Arr[r] * 3;
+          const t = tArr[r];
+          const omt = 1 - t;
+          const cr = nodeColorBuf[a3] * omt + nodeColorBuf[b3] * t;
+          const cg = nodeColorBuf[a3 + 1] * omt + nodeColorBuf[b3 + 1] * t;
+          const cb = nodeColorBuf[a3 + 2] * omt + nodeColorBuf[b3 + 2] * t;
+          let v3 = rBaseArr[r] * 3;
+          for (let s = 0; s < TREE_RADIAL_SEGS; s++) {
+            colArr[v3] = cr;
+            colArr[v3 + 1] = cg;
+            colArr[v3 + 2] = cb;
+            v3 += 3;
+          }
+        }
+        const capVertCount = CAP_LAT_RINGS * TREE_RADIAL_SEGS + 1;
+        for (let ci = 0; ci < treeBuild.chains.length; ci++) {
+          const ch = treeBuild.chains[ci];
+          if (ch.tipCapBaseVert >= 0) {
+            const src3 = rBaseArr[ch.ringStart + ch.ringCount - 1] * 3;
+            const cr = colArr[src3];
+            const cg = colArr[src3 + 1];
+            const cb = colArr[src3 + 2];
+            let v3 = ch.tipCapBaseVert * 3;
+            for (let q = 0; q < capVertCount; q++) {
+              colArr[v3] = cr;
+              colArr[v3 + 1] = cg;
+              colArr[v3 + 2] = cb;
+              v3 += 3;
+            }
+          }
+          if (ch.rootCapBaseVert >= 0) {
+            const src3 = rBaseArr[ch.ringStart] * 3;
+            const cr = colArr[src3];
+            const cg = colArr[src3 + 1];
+            const cb = colArr[src3 + 2];
+            let v3 = ch.rootCapBaseVert * 3;
+            for (let q = 0; q < capVertCount; q++) {
+              colArr[v3] = cr;
+              colArr[v3 + 1] = cg;
+              colArr[v3 + 2] = cb;
+              v3 += 3;
             }
           }
         }
@@ -2239,7 +3227,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
               if (pts.length >= 2) {
                 clotMesh.position.set(0, 0, 0);
                 clotMesh.scale.set(1, 1, 1);
-                swapGeometry(clotMesh, buildDeviceTubeGeometry(pts, rad, 12));
+                swapGeometry(clotMesh, buildRoundedClotTubeGeometry(pts, rad, 16));
                 const mid = pts[Math.floor(pts.length / 2)];
                 lpsToThree(mid, clotHalo.position);
               } else if (anchorNode) {
@@ -2284,7 +3272,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
           if (pts.length >= 2) {
             clotMesh.position.set(0, 0, 0);
             clotMesh.scale.set(1, 1, 1);
-            swapGeometry(clotMesh, buildDeviceTubeGeometry(pts, rad, 12));
+            swapGeometry(clotMesh, buildRoundedClotTubeGeometry(pts, rad, 16));
             lpsToThree(pts[Math.floor(pts.length / 2)], clotHalo.position);
           } else {
             lpsToThree(graph.nodes[cid].position, clotMesh.position);
@@ -2312,7 +3300,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
         const bgc = devices.bgc;
         const bgcHash =
           bgc && bgc.inserted
-            ? `${bgc.insertionMm.toFixed(1)}|${bgc.curvePoints.length}|${bgcBalloonInflated}`
+            ? `${bgc.insertionMm.toFixed(1)}|${bgc.curvePoints.length}|${ptHash(bgc.tipPosition)}|${bgcBalloonInflated}`
             : 'off';
         if (bgcHash !== lastBgcHash) {
           lastBgcHash = bgcHash;
@@ -2322,7 +3310,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
               buildDeviceTubeGeometry(
                 bgc.curvePoints.map((c) => c.position),
                 Math.max(1.15, bgc.outerDiameterMm * 0.45),
-                10
+                12
               )
             );
             if (bgcBalloonInflated) {
@@ -2342,7 +3330,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
         const asp = devices.aspiration;
         const aspHash =
           asp && asp.inserted
-            ? `${asp.insertionMm.toFixed(1)}|${asp.curvePoints.length}`
+            ? `${asp.insertionMm.toFixed(1)}|${asp.curvePoints.length}|${ptHash(asp.tipPosition)}`
             : 'off';
         if (aspHash !== lastAspHash) {
           lastAspHash = aspHash;
@@ -2352,7 +3340,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
               buildDeviceTubeGeometry(
                 asp.curvePoints.map((c) => c.position),
                 Math.max(0.85, asp.outerDiameterMm * 0.44),
-                9
+                12
               )
             );
           } else {
@@ -2404,7 +3392,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
         const mc = devices.microcatheter;
         const mcHash =
           mc && mc.inserted
-            ? `${mc.insertionMm.toFixed(1)}|${mc.curvePoints.length}`
+            ? `${mc.insertionMm.toFixed(1)}|${mc.curvePoints.length}|${ptHash(mc.tipPosition)}`
             : 'off';
         if (mcHash !== lastMcHash) {
           lastMcHash = mcHash;
@@ -2414,7 +3402,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
               buildDeviceTubeGeometry(
                 mc.curvePoints.map((c) => c.position),
                 Math.max(0.55, mc.outerDiameterMm * 0.52),
-                8
+                12
               )
             );
           } else {
@@ -2422,57 +3410,83 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
           }
         }
 
-        // 4. Microwire + True 3D Torqued J-Tip
+        // 4. Microwire + Unified Lumen-Safe Tapered 3D Torqued J-Tip + Atraumatic Ball Cap
         const wire = devices.microwire;
+        const jTipLast =
+          wire?.jTipPoints && wire.jTipPoints.length > 0
+            ? wire.jTipPoints[wire.jTipPoints.length - 1]
+            : undefined;
         const wireHash =
           wire && wire.inserted
-            ? `${wire.insertionMm.toFixed(1)}|${wire.torqueDeg.toFixed(1)}|${wire.curvePoints.length}`
+            ? `${wire.insertionMm.toFixed(1)}|${wire.torqueDeg.toFixed(1)}|${(
+                wire.distalTorqueDeg ?? wire.torqueDeg
+              ).toFixed(1)}|${(wire.jTipWallContact ?? 0).toFixed(2)}|${wire.curvePoints.length}|${
+                wire.jTipPoints?.length ?? 0
+              }|${ptHash(wire.tipPosition)}|${ptHash(jTipLast)}`
             : 'off';
         if (wireHash !== lastWireHash) {
           lastWireHash = wireHash;
           if (wire && wire.inserted && wire.curvePoints.length >= 2) {
+            let jPts: Vec3[];
+            if (wire.jTipPoints && wire.jTipPoints.length >= 2) {
+              jPts = wire.jTipPoints;
+            } else {
+              // Tight lumen-clamped fallback when physics jTipPoints are absent
+              const cp = wire.curvePoints;
+              const tip = cp[cp.length - 1].position;
+              const prev = cp[cp.length - 2].position;
+              const t = normalize3({
+                x: tip.x - prev.x,
+                y: tip.y - prev.y,
+                z: tip.z - prev.z,
+              });
+              const refVec: Vec3 =
+                Math.abs(t.y) < 0.88 ? { x: 0, y: -1, z: 0 } : { x: 1, y: 0, z: 0 };
+              const n1 = normalize3(cross3(refVec, t));
+              const n2 = normalize3(cross3(t, n1));
+              const rad = ((wire.distalTorqueDeg ?? wire.torqueDeg) * Math.PI) / 180;
+              const bendDir: Vec3 = {
+                x: n1.x * Math.cos(rad) + n2.x * Math.sin(rad),
+                y: n1.y * Math.cos(rad) + n2.y * Math.sin(rad),
+                z: n1.z * Math.cos(rad) + n2.z * Math.sin(rad),
+              };
+              const tipLumenR = Math.max(0.55, graph.nodes[wire.tipNodeId]?.radius ?? 1.4);
+              const maxLat = Math.min(1.05, tipLumenR * 0.65);
+              jPts = [];
+              for (let k = 0; k <= 6; k++) {
+                const u = k / 6;
+                const fwd = 2.8 * (u - 0.14 * u * u * u);
+                const lat = maxLat * u * u;
+                jPts.push({
+                  x: tip.x + t.x * fwd + bendDir.x * lat,
+                  y: tip.y + t.y * fwd + bendDir.y * lat,
+                  z: tip.z + t.z * fwd + bendDir.z * lat,
+                });
+              }
+            }
+            // Single seamless welded wire + tapered J-tip tube (ZERO seam/V-notch at 10x macro zoom!)
             swapGeometry(
               wireMesh,
-              buildDeviceTubeGeometry(
+              buildContinuousWireGeometry(
                 wire.curvePoints.map((c) => c.position),
-                0.36,
-                6
+                jPts,
+                0.35,
+                0.23,
+                12
               )
             );
-            // Build 3D J-tip matching FluoroscopyViewport exact LPS frame!
-            const cp = wire.curvePoints;
-            const tip = cp[cp.length - 1].position;
-            const prev = cp[cp.length - 2].position;
-            const t = normalize3({
-              x: tip.x - prev.x,
-              y: tip.y - prev.y,
-              z: tip.z - prev.z,
-            });
-            const refVec: Vec3 =
-              Math.abs(t.y) < 0.88 ? { x: 0, y: -1, z: 0 } : { x: 1, y: 0, z: 0 };
-            const n1 = normalize3(cross3(refVec, t));
-            const n2 = normalize3(cross3(t, n1));
-            const rad = (wire.torqueDeg * Math.PI) / 180;
-            const bendDir: Vec3 = {
-              x: n1.x * Math.cos(rad) + n2.x * Math.sin(rad),
-              y: n1.y * Math.cos(rad) + n2.y * Math.sin(rad),
-              z: n1.z * Math.cos(rad) + n2.z * Math.sin(rad),
-            };
-            const jPts: Vec3[] = [];
-            for (let k = 0; k <= 6; k++) {
-              const u = k / 6;
-              const fwd = 4.6 * (u - 0.16 * u * u * u);
-              const lat = 2.6 * u * u;
-              jPts.push({
-                x: tip.x + t.x * fwd + bendDir.x * lat,
-                y: tip.y + t.y * fwd + bendDir.y * lat,
-                z: tip.z + t.z * fwd + bendDir.z * lat,
-              });
+            swapGeometry(wireJTipMesh, null);
+            const tipEnd = jPts[jPts.length - 1];
+            if (tipEnd && Number.isFinite(tipEnd.x)) {
+              lpsToThree(tipEnd, wireJTipCapMesh.position);
+              wireJTipCapMesh.visible = true;
+            } else {
+              wireJTipCapMesh.visible = false;
             }
-            swapGeometry(wireJTipMesh, buildDeviceTubeGeometry(jPts, 0.42, 6));
           } else {
             swapGeometry(wireMesh, null);
             swapGeometry(wireJTipMesh, null);
+            wireJTipCapMesh.visible = false;
           }
         }
 
@@ -2481,7 +3495,9 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
         const stentPushFluff = Boolean(sim.coaxial.stentPushFluff);
         const stentHash =
           stent && stent.inserted && stentrieverDeployed > 0.04
-            ? `${stent.insertionMm.toFixed(1)}|${stentrieverDeployed.toFixed(2)}|${stentPushFluff ? 1 : 0}|${stent.curvePoints.length}`
+            ? `${stent.insertionMm.toFixed(1)}|${stentrieverDeployed.toFixed(2)}|${
+                stentPushFluff ? 1 : 0
+              }|${stent.curvePoints.length}|${ptHash(stent.tipPosition)}`
             : 'off';
         if (stentHash !== lastStentHash) {
           lastStentHash = stentHash;
@@ -2504,11 +3520,12 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
       }
 
       // -----------------------------------------------------------------------
-      // v2 Live GPU Particle Stream (falls back to synthetic tracers when absent)
+      // v2 Live GPU Particle Stream (gated by clickable FLOW toggle pill)
       // -----------------------------------------------------------------------
-      const liveDrawn = updateLiveParticles(sim);
-      liveParticles.visible = liveDrawn;
-      flowParticles.visible = !liveDrawn;
+      const flowEnabled = showFlowRef.current;
+      const liveDrawn = flowEnabled ? updateLiveParticles(sim) : false;
+      liveParticles.visible = flowEnabled && liveDrawn;
+      flowParticles.visible = flowEnabled && !liveDrawn;
 
       // -----------------------------------------------------------------------
       // Tier 4 (#16): GPU 3D Clot-Face Micro-CFD Wake Tracers
@@ -2566,7 +3583,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
       // -----------------------------------------------------------------------
       // Update Animated Blood-Flow & Contrast Tracer Particles (synthetic fallback)
       // -----------------------------------------------------------------------
-      if (!liveDrawn && treeBuild.edgeList.length > 0) {
+      if (flowEnabled && !liveDrawn && treeBuild.edgeList.length > 0) {
         const pPos = particleGeo.getAttribute('position') as THREE.BufferAttribute;
         const pCol = particleGeo.getAttribute('color') as THREE.BufferAttribute;
         for (let i = 0; i < particleState.length; i++) {
@@ -2669,6 +3686,24 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
             BEAMS
           </span>
         )}
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setShowFlow((prev) => !prev)}
+          title={showFlow ? 'Hide hemodynamic flow streamlines' : 'Show hemodynamic flow streamlines'}
+          className={`pointer-events-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[9.5px] whitespace-nowrap transition-colors ${
+            showFlow
+              ? 'bg-[#11161f]/90 border-[#5299d3]/70 text-[#d8e0ea] hover:bg-[#1b2230]'
+              : 'bg-[#090c10]/85 border-[#263142] text-[#64748b] hover:text-[#94a3b8] hover:bg-[#11161f]'
+          }`}
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              showFlow ? 'bg-[#5299d3]' : 'bg-[#475569]'
+            }`}
+          />
+          FLOW
+        </button>
         {onSelectVesselNode && (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#11161f]/90 border-[#263142] text-[#e2e8f0] font-mono text-[9.5px] whitespace-nowrap">
             <Crosshair className="w-2.5 h-2.5 text-[#cf4a4a]" />
