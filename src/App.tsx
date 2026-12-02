@@ -318,9 +318,9 @@ export default function App() {
     [realCases, activateCase]
   );
 
-  // Auto-load Real Patient Head CTA (TopCoW 2024) on startup
+  // Auto-load the top Real Patient scan (TopCoW 2024 MR #008 — Left M1 occlusion) on startup
   useEffect(() => {
-    const startupId = 'topcow_ct_004';
+    const startupId = REAL_CASE_SUMMARIES[0].id;
     let cancelled = false;
     setLoadingCaseId(startupId);
     loadRealClinicalCase(startupId)

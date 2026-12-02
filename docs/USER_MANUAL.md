@@ -39,7 +39,7 @@ Welcome to **TORQ M1** — a precision, browser-based **acute ischemic stroke me
 
 ## 60-Second Quick Start
 
-1. **Open Torq Cases & Press Start case:** TORQ M1 opens with a real patient head CTA (`TopCoW CTA #004`, Right M1 occlusion) pre-loaded on the **Briefing** tab. Keep **Guided** selected and click **Start case** — or click **Watch demo** to launch **Torq Kiosk** autonomous playback immediately.
+1. **Open Torq Cases & Press Start case:** TORQ M1 opens with a real patient 3T TOF-MRA (`TopCoW MR #008`, Left M1 occlusion) pre-loaded on the **Briefing** tab. Keep **Guided** selected and click **Start case** — or click **Watch demo** to launch **Torq Kiosk** autonomous playback immediately.
 2. **Follow the Guidance Bar (`Step 1 of 8` → `Step 8 of 8`):** The single calm **Guidance bar** beneath the monitors displays your current step, one-click primary actions, and pulsing highlights on the dock below. Press **`P`** anytime to start or stop the live demo; press any movement key to take manual control.
 3. **Core 5 Controls:**
    - **`1`–`5`** — Pick device (`1` Balloon guide · `2` Aspiration · `3` Microcatheter · `4` Wire · `5` Stent retriever)

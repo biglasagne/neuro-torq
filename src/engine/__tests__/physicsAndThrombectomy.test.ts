@@ -1494,7 +1494,7 @@ describe('NeuroVIST v2 Rust/WASM Endovascular Physics, Hemodynamics & Thrombecto
     assertZeroWallEscapeAcross360(atM2, lm2.graph, 'lm2-m2');
 
     // 1d. Real clinical TopCoW CTA #004: zero escape across all 360° near intracranial occlusion
-    const topcow004 = loadRealTopCoWCase(REAL_CASE_SUMMARIES[0].id);
+    const topcow004 = loadRealTopCoWCase('topcow_ct_004');
     const tcPath = getPathFromRoot(topcow004.graph, topcow004.initialClotNodeId);
     const tcClotArc = topcow004.graph.nodes[topcow004.initialClotNodeId].arcLengthFromRoot;
     const atTcM1 = advanceWireToArc(

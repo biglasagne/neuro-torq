@@ -87,7 +87,7 @@ function runAutopilot(clinicalCase: ClinicalCase, maxSteps = 1600, dtSec = 0.05)
 
 describe('Real TopCoW 2024 clinical cases (public/real-cases)', () => {
   it('exposes 3 real case summaries matching the generated assets', () => {
-    expect(REAL_CASE_SUMMARIES.map((s) => s.id)).toEqual(['topcow_ct_004', 'topcow_ct_003', 'topcow_mr_008']);
+    expect(REAL_CASE_SUMMARIES.map((s) => s.id)).toEqual(['topcow_mr_008', 'topcow_ct_004', 'topcow_ct_003']);
     for (const s of REAL_CASE_SUMMARIES) {
       const c = getRealCase(s.id);
       expect(c.id).toBe(s.id);
