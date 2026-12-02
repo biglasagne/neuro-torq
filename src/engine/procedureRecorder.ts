@@ -367,7 +367,7 @@ export function exportProcedureReportHtml(
   </section>
 
   <footer>
-    <span>${escapeHtml(brand.productName)} · ${escapeHtml(brand.companyName)}</span>
+    <span>${escapeHtml(brand.productName)} · ${escapeHtml(brand.voiceLine)}</span>
     <span>Educational &amp; simulation record — not for diagnostic patient charting</span>
   </footer>
 </div>

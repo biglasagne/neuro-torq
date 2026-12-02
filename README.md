@@ -1,6 +1,6 @@
 # TORQ M1 — Neurointerventional Thrombectomy Simulator
 
-> **Torq Instruments** · *Quiet hands. Clear vessels.* · *Calm is a skill. Practise it.*
+> *Quiet hands. Clear vessels.* · *Calm is a skill. Practise it.*
 
 Precision, browser-based **acute ischemic stroke mechanical thrombectomy simulator** powered by **WebGL2 multi-pass polychromatic X-ray rendering** and a compiled **Rust/WebAssembly** deformable vascular, porous thrombus, and local 3D micro-CFD physics engine.
 
@@ -10,8 +10,8 @@ Precision, browser-based **acute ischemic stroke mechanical thrombectomy simulat
 
 ## Live App & Public Operator Manual
 
-- **Live Web Simulator:** [**https://biglasagne.github.io/neurovist-thrombectomy-sim/**](https://biglasagne.github.io/neurovist-thrombectomy-sim/)
-- **Interactive Illustrated User Manual (Web):** [**https://biglasagne.github.io/neurovist-thrombectomy-sim/docs/**](https://biglasagne.github.io/neurovist-thrombectomy-sim/docs/)
+- **Live Web Simulator:** [**https://biglasagne.github.io/neuro-torq/**](https://biglasagne.github.io/neuro-torq/)
+- **Interactive Illustrated User Manual (Web):** [**https://biglasagne.github.io/neuro-torq/docs/**](https://biglasagne.github.io/neuro-torq/docs/)
 - **In-Repo Operator Manual (Markdown):** [**`docs/USER_MANUAL.md`**](docs/USER_MANUAL.md) — step-by-step illustrated guide covering **Torq Cases**, Polychromatic DSA, Angle-Tracking 3D Roadmap, Solumbra Firm Grip (Push-and-Fluff), ADAPT Pulsed 2 Hz + 35° Bevel + 3D Micro-CFD, Complications (Artery Spasm / Artery Puncture), 3D Spin & Table-Side *syngo DynaCT*, Colour Flow Map (*syngo iFlow*), **Torq Exam**, ALARA Peak Skin-Dose Heatmap, Results PDF/DICOM-SR export, in-app themes, and **Torq Bench** USB-C rig pairing.
 
 ---
@@ -101,4 +101,4 @@ wasm-pack build --target web --release --out-dir ../../src/wasm/neurovist_physic
 ## Attribution & Educational Notice
 
 - Real anonymized CTA and 3T TOF-MRA datasets are derived from the **TopCoW 2024 Benchmark** (*University Hospital Zurich*, licensed under [CC-BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)). See [`public/real-cases/ATTRIBUTION.txt`](public/real-cases/ATTRIBUTION.txt).
-- **Disclaimer:** TORQ M1 (*Torq Instruments*) is an educational, research, and surgical-training simulator and is not a certified medical device.
+- **Disclaimer:** TORQ M1 is an educational, research, and surgical-training simulator and is not a certified medical device.

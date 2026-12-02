@@ -2,10 +2,10 @@
 
 *Quiet hands. Clear vessels.* · *Calm is a skill. Practise it.*
 
-Welcome to **TORQ M1** by **Torq Instruments** — a precision, browser-based **acute ischemic stroke mechanical thrombectomy simulator** modeled on modern hospital biplane neuro-angiography suites (Siemens *ARTIS icono* / Philips *Azurion*).
+Welcome to **TORQ M1** — a precision, browser-based **acute ischemic stroke mechanical thrombectomy simulator** modeled on modern hospital biplane neuro-angiography suites (Siemens *ARTIS icono* / Philips *Azurion*).
 
-> **Live Web Simulator:** [https://biglasagne.github.io/neurovist-thrombectomy-sim/](https://biglasagne.github.io/neurovist-thrombectomy-sim/)
-> **Interactive Illustrated Web Manual (Vulcanite & Glacier + Silver-Chrome toggle, search & click-to-zoom):** [https://biglasagne.github.io/neurovist-thrombectomy-sim/docs/](https://biglasagne.github.io/neurovist-thrombectomy-sim/docs/)
+> **Live Web Simulator:** [https://biglasagne.github.io/neuro-torq/](https://biglasagne.github.io/neuro-torq/)
+> **Interactive Illustrated Web Manual (Vulcanite & Glacier + Silver-Chrome toggle, search & click-to-zoom):** [https://biglasagne.github.io/neuro-torq/docs/](https://biglasagne.github.io/neuro-torq/docs/)
 
 ---
 
@@ -227,4 +227,4 @@ Open **More (`M`) → Settings** (or the **Settings** popover in the **Torq Case
 - **Sharp-Bend Shear-Off:** Dock your 6F aspiration catheter near the thrombus (SAVE) or enable **Firm grip (`Shift+U`)** before pulling a stent retriever around the carotid siphon.
 - **Firm Clot Rim-Lock:** If a firm clot stalls at ~42% ingestion (`Clot stuck`), align the **35° bevel** (`Aligned`, `≥ 80%`) and engage **Pulsed 2 Hz (`Shift+V`)**.
 - **Hardware Acceleration:** Use desktop Chrome, Edge, Firefox, or Safari with hardware WebGL2 enabled — confirm *Physics engine: accelerated* and *X-ray engine: graphics card* at the bottom of **More → Settings**.
-- **Disclaimer:** TORQ M1 (*Torq Instruments*) is an educational, research, and surgical-training simulator and is not a certified clinical device. Real anonymized scans are derived from the **TopCoW 2024 Benchmark** (University Hospital Zurich, CC-BY-NC-SA 4.0).
+- **Disclaimer:** TORQ M1 is an educational, research, and surgical-training simulator and is not a certified clinical device. Real anonymized scans are derived from the **TopCoW 2024 Benchmark** (University Hospital Zurich, CC-BY-NC-SA 4.0).

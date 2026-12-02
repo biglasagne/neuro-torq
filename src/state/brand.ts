@@ -1,5 +1,5 @@
 /**
- * Theme Store for TORQ M1 (Torq Instruments).
+ * Theme Store for TORQ M1.
  *
  * Ships two precision Wetzlar dark-console themes:
  *   - `torq-glacier` (default): Vulcanite & Glacier (#121316 / #eef3f6 / #5bb6df)
@@ -21,8 +21,6 @@ export interface BrandDefinition {
   menuHint: string;
   /** Product display name ("TORQ M1"). */
   productName: string;
-  /** Company / studio attribution ("Torq Instruments"). */
-  companyName: string;
   /** Primary wordmark text. */
   wordmark: string;
   /** Model badge beside wordmark ("M1"). */
@@ -79,7 +77,6 @@ export const BRANDS: Record<BrandId, BrandDefinition> = {
     menuName: 'TORQ M1 — Vulcanite & Glacier',
     menuHint: 'Vulcanite dark · Glacier Blue dot',
     productName: 'TORQ M1',
-    companyName: 'Torq Instruments',
     wordmark: 'TORQ',
     modelBadge: 'M1',
     tagline: 'Calm is a skill. Practise it.',
@@ -99,7 +96,6 @@ export const BRANDS: Record<BrandId, BrandDefinition> = {
     menuName: 'TORQ M1 — Wetzlar Red',
     menuHint: 'Vulcanite dark · Wetzlar Red dot',
     productName: 'TORQ M1',
-    companyName: 'Torq Instruments',
     wordmark: 'TORQ',
     modelBadge: 'M1',
     tagline: 'Calm is a skill. Practise it.',

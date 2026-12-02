@@ -880,7 +880,7 @@ export const MetricsModal: React.FC<MetricsModalProps> = ({
 
   const handleCopySummary = async () => {
     const lines = [
-      `${brand.productName} results · ${brand.companyName}`,
+      `${brand.productName} results`,
       `Case: ${caseName} (${clinicalCase.patientAge} ${clinicalCase.patientSex}, NIHSS ${clinicalCase.nihss})${safeReport.examModeUsed ? ' [exam mode]' : ''}`,
       `Result: ${outcome.plain} — mTICI ${metrics.mticiGrade} (${outcome.clinical}, ${reperfusion}%)`,
       `Attempts: ${metrics.passesAttempted} | Final angiogram: ${metrics.controlDsaPerformed ? 'taken' : 'not taken'}`,
