@@ -647,6 +647,20 @@
         color: var(--text);
         font-weight: 600;
       }
+      .shot-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+        margin: 18px 0 24px;
+      }
+      .shot-grid figure.shot {
+        margin: 0;
+      }
+      @media (max-width: 780px) {
+        .shot-grid {
+          grid-template-columns: 1fr;
+        }
+      }
       .zoom-hint {
         font-family: var(--font-mono);
         font-size: 11px;
@@ -1725,12 +1739,62 @@
           <h3>Torq Bench — Low-Cost USB-C Catheter Rig (WebSerial)</h3>
           <p>
             <strong>Torq Bench</strong> integrates native <strong>Chrome / Edge WebSerial</strong> support
-            (<code>115200 baud</code>) for low-cost desktop catheter training rigs (e.g., ESP32 / RP2040 + optical tracking
-            sensor + rotary torque encoder + foot-pedal switch over USB-C). Open <strong>More (<kbd>M</kbd>) → Settings →
-            Torq Bench (USB rig)</strong> and click <strong>Connect</strong> to stream real-time push/pull millimeters,
-            torque degrees, contrast syringe puffs, foot-pedal fluoroscopy, and device action switches directly into the
-            60 fps physics loop.
+            (<code>115200 baud</code>) for a low-cost (<code>~$75–$85</code> BOM) desktop coaxial catheter rig built in a
+            <strong>solid opaque matte Vulcanite 3D-printed enclosure</strong> (zero acrylic window cost, light-tight
+            optical chamber for dual <code>PMW3360</code> sensors), paired with an <code>ESP32-S3</code> MCU,
+            <code>MG90S</code> active haptic friction brake (<code>0–2.4 N</code>), <code>10 mL</code> linear slide-pot
+            contrast syringe, and a triple USB foot pedal (<code>FLUORO / ROADMAP / ANGIO</code>). Open
+            <strong>More (<kbd>M</kbd>) → Settings → Torq Bench (USB rig)</strong> and click <strong>Connect</strong> to
+            stream push/pull millimeters, torque degrees, contrast boluses, and foot-pedal inputs directly into the 60 fps
+            physics loop. Full BOM and reproducible Blender scripts live in
+            <a href="https://github.com/biglasagne/neuro-torq/tree/main/hardware/torq-bench" target="_blank" rel="noopener noreferrer"><code>hardware/torq-bench/</code></a>.
           </p>
+          <div class="shot-grid">
+            <figure class="shot">
+              <img
+                src="./hardware/01-torq-bench-hero.jpg"
+                alt="TORQ Bench closed solid opaque matte Vulcanite 3D-printed enclosure with Silver-Chrome reveal seam, TORQ octagonal mark, 8F Tuohy-Borst valve, and side contrast syringe"
+                loading="lazy"
+              />
+              <figcaption>
+                <span><strong>Closed Matte Vulcanite Unit:</strong> Light-tight solid 3D-printed cover with <code>TORQ</code> datum graphics, Silver-Chrome reveal seam, and side contrast syringe.</span>
+                <span class="zoom-hint">Zoom</span>
+              </figcaption>
+            </figure>
+            <figure class="shot">
+              <img
+                src="./hardware/02-torq-bench-exploded.jpg"
+                alt="TORQ Bench exploded mechanical assembly showing solid matte Vulcanite cover lifted above dual PMW3360 PCBs, coaxial bay, spring-loaded rollers, and MG90S servo brake"
+                loading="lazy"
+              />
+              <figcaption>
+                <span><strong>Modular Exploded Assembly:</strong> Off-the-shelf electronics, brass standoffs, Silver-Chrome sensor bridges, and solid matte Vulcanite top cover.</span>
+                <span class="zoom-hint">Zoom</span>
+              </figcaption>
+            </figure>
+            <figure class="shot">
+              <img
+                src="./hardware/03-torq-bench-macro.jpg"
+                alt="TORQ Bench internal close-up macro of the coaxial tracking bay, Stage 2 PMW3360 optical sensor with LM19 lens, and active MG90S servo haptic friction brake"
+                loading="lazy"
+              />
+              <figcaption>
+                <span><strong>Coaxial Optics &amp; Haptic Brake:</strong> Dual-stage <code>PMW3360</code> tracking with active <code>MG90S</code> servo cam clamping the Wetzlar Crimson silicone brake pad.</span>
+                <span class="zoom-hint">Zoom</span>
+              </figcaption>
+            </figure>
+            <figure class="shot">
+              <img
+                src="./hardware/04-torq-bench-workstation.jpg"
+                alt="TORQ Bench in-practice clinical workstation running synchronized TORQ Left M1 3T TOF-MRA biplane fluoroscopy and 3D Vascular Twin alongside gloved hands and triple USB foot pedal"
+                loading="lazy"
+              />
+              <figcaption>
+                <span><strong>Clinical Workstation:</strong> Single USB-C WebSerial link driving synchronized <code>TORQ</code> Left M1 biplane DSA, 3D Twin, and triple foot pedal.</span>
+                <span class="zoom-hint">Zoom</span>
+              </figcaption>
+            </figure>
+          </div>
         </section>
 
         <!-- Section 11: Clinical Safety & Troubleshooting -->

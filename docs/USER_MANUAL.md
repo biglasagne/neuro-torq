@@ -191,6 +191,18 @@ Open **More (`M`) → Settings** (or the **Settings** popover in the **Torq Case
 
 ![More Settings panel showing Vulcanite and Glacier vs Wetzlar Red themes, Preferences, Help shortcuts, and Torq Bench USB rig](../public/docs/screenshots/13-controls-hardware-rig.png)
 
+### Torq Bench Hardware Design (Low-Cost Opaque Matte Vulcanite Enclosure)
+
+The companion **Torq Bench** desktop rig (`~$75–$85` off-the-shelf BOM; full build & Blender scripts in [`hardware/torq-bench/README.md`](../hardware/torq-bench/README.md)) uses a **solid opaque matte Vulcanite (`#121316`) 3D-printed two-piece enclosure**—eliminating fragile acrylic windows while shielding the dual `PMW3360` optical sensors from ambient room light. It combines dual-stage coaxial optical tracking, an `MG90S` active haptic friction brake (`0–2.4 N`), a `10 mL` slide-pot contrast syringe, and a triple USB foot pedal (`FLUORO / ROADMAP / ANGIO`) over a single `115200 baud` USB-C WebSerial link:
+
+| Closed Matte Vulcanite Unit | Exploded 3D-Printed Assembly |
+| :---: | :---: |
+| ![Torq Bench opaque matte Vulcanite enclosure hero render](../public/docs/hardware/01-torq-bench-hero.jpg) | ![Torq Bench exploded assembly showing solid cover and internal sensors](../public/docs/hardware/02-torq-bench-exploded.jpg) |
+
+| Dual Optical Tracking & Haptic Brake Macro | In-Practice Left M1 MRA Workstation |
+| :---: | :---: |
+| ![Torq Bench internal coaxial optics and active MG90S haptic brake macro](../public/docs/hardware/03-torq-bench-macro.jpg) | ![Torq Bench in-practice clinical workstation running TORQ Left M1 case](../public/docs/hardware/04-torq-bench-workstation.jpg) |
+
 ### In-App Themes (Settings)
 
 | Theme | Palette | Typography |

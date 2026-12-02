@@ -38,6 +38,16 @@ Precision, browser-based **acute ischemic stroke mechanical thrombectomy simulat
 
 ---
 
+## TORQ Bench — Low-Cost USB-C Hardware Rig (`~$75–$85`)
+
+**TORQ Bench** pairs with **TORQ** over native Chrome/Edge **WebSerial (`115200 baud`)** using a **solid opaque matte Vulcanite 3D-printed enclosure** (light-tight optical bay with zero acrylic glass cost), dual `PMW3360` coaxial optical tracking, an `MG90S` active haptic friction brake (`0–2.4 N`), a `10 mL` slide-pot contrast syringe, and a triple USB foot pedal (`FLUORO / ROADMAP / ANGIO`). See [**`hardware/torq-bench/README.md`**](hardware/torq-bench/README.md) for the full BOM, WebSerial JSON schema, and reproducible Blender CAD/render scripts.
+
+| Closed Matte Vulcanite Enclosure | In-Practice Workstation (Left M1 MRA) |
+| :---: | :---: |
+| ![TORQ Bench closed opaque matte Vulcanite hardware rig](public/docs/hardware/01-torq-bench-hero.jpg) | ![TORQ Bench in-practice clinical workstation running TORQ](public/docs/hardware/04-torq-bench-workstation.jpg) |
+
+---
+
 ## Quick Local Development
 
 ### Prerequisites
@@ -83,8 +93,9 @@ wasm-pack build --target web --release --out-dir ../../src/wasm/neurovist_physic
 │   ├── USER_MANUAL.md            # Complete GitHub-native illustrated TORQ Operator Manual
 │   ├── RESEARCH_IMAGING_UX.md    # Radiographic physics & hospital UI research notes
 │   └── RESEARCH_PHYSICS_FLUIDS.md# Hemodynamics, clot mechanics & micro-CFD research notes
+├── hardware/torq-bench/          # Low-cost (~$75–$85) TORQ Bench BOM, WebSerial spec & Blender CAD scripts
 ├── public/
-│   ├── docs/                     # Hosted interactive HTML Manual & 18 HD screenshots
+│   ├── docs/                     # Hosted interactive HTML Manual, 18 app screenshots & 4 TORQ Bench renders
 │   └── real-cases/               # Processed TopCoW 2024 real CTA & 3T TOF-MRA datasets
 ├── src/
 │   ├── components/               # CaseStudio, AngioSuite, CoachBar, VistControlDeck, MorePanel, MetricsModal, HelpDialog, DynaCtModal

@@ -9,9 +9,19 @@ dist/
 crates/*/target/
 target/
 
-# Local video captures & scratch files
+# Local video captures, Blender binaries & generated hardware renders
 *.mp4
 *.webm
+*.blend
+*.blend1
+hardware/**/textures/
+hardware/**/dsa_frames/
+hardware/**/renders/
+hardware/**/video_frames_raw/
+hardware/**/video_frames_captioned/
+hardware/**/fonts/
+__pycache__/
+*.pyc
 *.log
 .DS_Store
 Thumbs.db
