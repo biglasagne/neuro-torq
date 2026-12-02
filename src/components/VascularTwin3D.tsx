@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Crosshair, Eye, RotateCcw } from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
 import {
   CArmAngles,
   ClinicalCase,
@@ -12,17 +12,129 @@ import {
   WallBulgeContact,
 } from '../types/simulation';
 import { createCArmCamera } from '../engine/drrProjection';
+import { DEVICE_META } from '../data/glossary';
+import { IconButton, Segmented, cx } from './ui';
 
 export interface VascularTwin3DProps {
   clinicalCase: ClinicalCase;
   simState?: SimulationState;
   clotNodeId?: string;
   clotLengthMm?: number;
+  /** When set, the view becomes a clot picker: hover shows the artery, click reports its node. */
   onSelectVesselNode?: (nodeId: string) => void;
   showCArmRays?: boolean;
+  /** Animate blood-flow particles. Default true. */
+  showFlow?: boolean;
   highlightThresholdHu?: number;
   className?: string;
 }
+
+// ============================================================================
+// Palette ("Graphite & Mint")
+//
+// One place for every colour the 3D view draws, so the scene, the devices in the
+// dock and the legend dots can never drift apart.
+//   CHROME  - scene background, lights, ghost head, accent cues. No meaning.
+//   VESSEL  - what the arteries are telling you. Meaning must not change:
+//             red = blood flowing, blue = blocked beyond the clot, dark red = clot.
+//   DEVICE  - identity colours shared with the dock (DEVICE_META).
+// ============================================================================
+
+const hexFromCss = (css: string): number => parseInt(css.replace('#', ''), 16);
+
+const CHROME = {
+  background: 0x0b0b0a,
+  ambient: 0xd6d5cf,
+  key: 0xffffff,
+  rim: 0xcfd3d0,
+  fill: 0xd9c9b8,
+  ghostShell: 0x8c8c85,
+  ghostShellEmissive: 0x141413,
+  ghostLines: 0x8c8c85,
+  ghostNose: 0xa8a8a1,
+  ghostNeck: 0x6e6e68,
+  accent: 0x6ee7c5,
+  beamFrontal: 0x7cb8f2,
+  beamLateral: 0xb59cff,
+} as const;
+
+const VESSEL = {
+  flowing: 0xf43f5e,
+  flowingExternal: 0xa65c6b,
+  // Brighter than v9's 0x4e8bc4, which sank into the near-black background: the blocked
+  // territory is the thing a newcomer most needs to find.
+  blocked: 0x74a9e6,
+  contrast: 0xcfe2f5,
+  // Cases screen only: arteries brighten slightly as the vessel-detection threshold is lowered.
+  // A light tint of the artery's own hue, so "flowing" stays red (a mint or blue tint turns it brown).
+  detectionTint: 0xffc2b8,
+  stretched: 0xd99b26,
+  stretchedHigh: 0xc0283c,
+  clot: 0x991b1b,
+  clotGlow: 0xef4444,
+  clotHalo: 0xf87171,
+  veins: 0x6f7fbf,
+  veinsEmissive: 0x1b1f3a,
+  bleed: 0xdc2626,
+  bleedEmissive: 0x991b1b,
+  bleedHalo: 0xef4444,
+  fragments: 0xea580c,
+  fragmentsGlow: 0xf97316,
+} as const;
+
+/** Wall strain (0..1) above which the artery wall starts to turn amber. */
+const STRAIN_VISIBLE_FROM = 0.15;
+
+const DEVICE = {
+  balloonGuide: hexFromCss(DEVICE_META.bgc.color),
+  aspiration: hexFromCss(DEVICE_META.aspiration.color),
+  microcatheter: hexFromCss(DEVICE_META.microcatheter.color),
+  wire: hexFromCss(DEVICE_META.microwire.color),
+  stent: hexFromCss(DEVICE_META.stentriever.color),
+} as const;
+
+/** A darker shade of the same hue, for the self-lit part of a device material. */
+const shade = (hex: number, amount: number): number => new THREE.Color(hex).multiplyScalar(amount).getHex();
+
+/** A lighter tint of the same hue (balloon membrane, suction ring, bevel cuff). */
+const tint = (hex: number, amount: number): number =>
+  new THREE.Color(hex).lerp(new THREE.Color(0xffffff), amount).getHex();
+
+/**
+ * Legend swatch for a vessel-wall colour, derived from the same constant the scene uses.
+ * The artery shader writes the colour's linear components straight to the screen, shades the
+ * body of a vessel to roughly 60% of it, and its translucent glass rim adds a little neutral
+ * light. The dot goes through the same steps so it matches what is actually drawn (a plain
+ * `#f43f5e` dot would look pinker and far brighter than the arteries).
+ */
+function vesselSwatch(hex: number): string {
+  const c = new THREE.Color(hex);
+  const to255 = (v: number) => Math.round(clamp(v * 0.62 + 0.08, 0, 1) * 255);
+  return `rgb(${to255(c.r)} ${to255(c.g)} ${to255(c.b)})`;
+}
+
+/** Legend swatch for a lit, self-glowing material: its colour pulled toward its glow colour. */
+const glowSwatch = (hex: number, glowHex: number, amount: number): string =>
+  `#${new THREE.Color(hex).lerp(new THREE.Color(glowHex), amount).getHexString()}`;
+
+/** Legend swatch for a plain material: its colour as authored. */
+const materialSwatch = (hex: number): string => `#${hex.toString(16).padStart(6, '0')}`;
+
+/**
+ * Near-black plate behind overlay text (the X-ray monitors use the same one): invisible over the
+ * dark surround, keeps the text legible when an artery passes behind it.
+ */
+const PLATE = 'rounded-control bg-canvas/80 px-2 py-1';
+
+type QuickView = 'front' | 'side' | 'top';
+/** 'free' = the user has rotated away from a preset, so no preset is marked as selected. */
+type ViewSelection = QuickView | 'free';
+
+const QUICK_VIEW_OPTIONS: ReadonlyArray<{ value: ViewSelection; label: string; title: string }> = [
+  { value: 'front', label: 'Front', title: 'Look from the front (AP view)' },
+  { value: 'side', label: 'Side', title: 'Look from the side (lateral view)' },
+  { value: 'top', label: 'Top', title: 'Look down from above (axial view of the circle of Willis)' },
+];
 
 // ============================================================================
 // LPS (mm) -> Three.js Right-Handed Y-Up Coordinate Mapping
@@ -1144,7 +1256,7 @@ void main() {
   float spec2 = pow(max(dot(N, H2), 0.0), 32.0) * 0.24;
 
   vec3 baseCol = vColor;
-  vec3 rimTint = mix(baseCol * 1.24 + vec3(0.08, 0.06, 0.09), vec3(0.84, 0.91, 0.98), 0.26);
+  vec3 rimTint = mix(baseCol * 1.24 + vec3(0.08, 0.06, 0.07), vec3(0.92, 0.92, 0.91), 0.26);
 
   // Warm golden-amber endothelial tenting glow at active wall-bulge contacts
   float b = clamp(vBulge, 0.0, 1.0);
@@ -1154,7 +1266,7 @@ void main() {
 
   vec3 lit = baseCol * (0.44 + 0.54 * diff1 + 0.22 * diff2) * coreWrap;
   lit = mix(lit, rimTint, fresnel * 0.74);
-  lit += vec3(0.92, 0.96, 1.0) * spec1 + vec3(0.76, 0.88, 0.98) * spec2;
+  lit += vec3(0.97, 0.97, 0.96) * spec1 + vec3(0.86, 0.87, 0.86) * spec2;
   lit += bulgeAmber * (b * (0.28 + 0.38 * fresnel));
 
   float alpha = mix(uInteriorAlpha, uRimAlpha, fresnel);
@@ -1296,8 +1408,8 @@ function buildCraniumGhostGroup(opts: CraniumGhostOptions = DEFAULT_CRANIUM): TH
   const tcz = -center.y;
 
   const shellMat = new THREE.MeshPhongMaterial({
-    color: 0x64748b,
-    emissive: 0x0f172a,
+    color: CHROME.ghostShell,
+    emissive: CHROME.ghostShellEmissive,
     transparent: true,
     opacity: 0.075 * opacityScale,
     depthWrite: false,
@@ -1314,7 +1426,7 @@ function buildCraniumGhostGroup(opts: CraniumGhostOptions = DEFAULT_CRANIUM): TH
 
   // Subtle wireframe axial/sagittal neuro-navigation rings around cranium
   const ringMat = new THREE.LineBasicMaterial({
-    color: 0x5299d3,
+    color: CHROME.ghostLines,
     transparent: true,
     opacity: 0.14 * opacityScale,
   });
@@ -1352,7 +1464,7 @@ function buildCraniumGhostGroup(opts: CraniumGhostOptions = DEFAULT_CRANIUM): TH
     new THREE.Vector3(tcx + 8, noseY + 6, noseZ),
   ];
   const noseMat = new THREE.LineBasicMaterial({
-    color: 0x5299d3,
+    color: CHROME.ghostNose,
     transparent: true,
     opacity: 0.28 * opacityScale,
   });
@@ -1363,7 +1475,7 @@ function buildCraniumGhostGroup(opts: CraniumGhostOptions = DEFAULT_CRANIUM): TH
   // Subtle neck / upper-spine ghost cylinder down toward aortic arch
   const neckGeo = new THREE.CylinderGeometry(42, 54, 140, 20, 1, true);
   const neckMat = new THREE.MeshBasicMaterial({
-    color: 0x475569,
+    color: CHROME.ghostNeck,
     transparent: true,
     opacity: 0.045 * opacityScale,
     depthWrite: false,
@@ -1386,10 +1498,13 @@ function buildCArmFrustumGroup(colorHex: number): {
 } {
   const group = new THREE.Group();
 
+  // Beam materials skip tone mapping: the filmic curve bleaches these light colours to the same
+  // grey-white, and the two beams must stay tellable apart (frontal blue, lateral violet).
   const lineMat = new THREE.LineBasicMaterial({
     color: colorHex,
     transparent: true,
     opacity: 0.52,
+    toneMapped: false,
   });
   const beamCenterMat = new THREE.LineDashedMaterial({
     color: colorHex,
@@ -1397,18 +1512,23 @@ function buildCArmFrustumGroup(colorHex: number): {
     opacity: 0.45,
     dashSize: 6,
     gapSize: 5,
+    toneMapped: false,
   });
+  // Detector plate: kept very faint. It often fills the whole view from the front, and the
+  // background has to stay the darkest thing on screen even with the beams switched on.
   const plateMat = new THREE.MeshBasicMaterial({
     color: colorHex,
     transparent: true,
-    opacity: 0.1,
+    opacity: 0.045,
     side: THREE.DoubleSide,
     depthWrite: false,
+    toneMapped: false,
   });
   const sourceMat = new THREE.MeshBasicMaterial({
     color: colorHex,
     transparent: true,
     opacity: 0.85,
+    toneMapped: false,
   });
 
   // Wireframe pyramid edges (8 segments = 16 vertices)
@@ -1963,6 +2083,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
   clotLengthMm,
   onSelectVesselNode,
   showCArmRays = false,
+  showFlow = true,
   highlightThresholdHu,
   className = '',
 }) => {
@@ -1973,7 +2094,12 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     x: number;
     y: number;
   } | null>(null);
-  const [showFlow, setShowFlow] = useState(true);
+  // Which preset the camera is sitting on; 'free' once the user rotates by hand.
+  const [viewSelection, setViewSelection] = useState<ViewSelection>('free');
+  const viewSelectionRef = useRef<ViewSelection>('free');
+  viewSelectionRef.current = viewSelection;
+  // Tile size, only used to keep the overlays from colliding in narrow layouts.
+  const [tileSize, setTileSize] = useState({ w: 0, h: 0 });
 
   // Synced refs for animation loop & pointer handlers without rebuilding WebGL context
   const simRef = useRef(simState);
@@ -2016,23 +2142,37 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     o.desiredPhi = o.defaultPhi;
     o.desiredRadius = o.defaultRadius;
     o.desiredTarget.copy(o.defaultTarget);
+    setViewSelection('free');
   };
 
-  const handleQuickView = (view: 'ap' | 'lat' | 'top') => {
+  const handleQuickView = (view: ViewSelection) => {
+    if (view === 'free') return;
     const o = orbitRef.current;
     o.desiredTarget.copy(o.defaultTarget);
     o.desiredRadius = o.defaultRadius;
-    if (view === 'ap') {
+    if (view === 'front') {
       o.desiredTheta = 0;
       o.desiredPhi = Math.PI * 0.5;
-    } else if (view === 'lat') {
+    } else if (view === 'side') {
       o.desiredTheta = Math.PI * 0.5;
       o.desiredPhi = Math.PI * 0.5;
     } else {
       o.desiredTheta = 0;
       o.desiredPhi = 0.2;
     }
+    setViewSelection(view);
   };
+
+  // Overlay layout only (the WebGL canvas has its own ResizeObserver inside the scene effect).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => setTileSize({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -2053,27 +2193,27 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height);
-    renderer.setClearColor(0x090c10, 1);
+    renderer.setClearColor(CHROME.background, 1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.28;
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x090c10, 0.00085);
+    scene.fog = new THREE.FogExp2(CHROME.background, 0.00085);
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 2, 2200);
 
-    // Bright clinical 3-point lighting so arterial tree & metallic stent pop cleanly against obsidian
-    scene.add(new THREE.AmbientLight(0xb8cde4, 1.08));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.65);
+    // Neutral 3-point studio lighting: no colour cast, so the only colour in the scene is meaning
+    scene.add(new THREE.AmbientLight(CHROME.ambient, 1.08));
+    const keyLight = new THREE.DirectionalLight(CHROME.key, 1.65);
     keyLight.position.set(160, 220, 260);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x5299d3, 0.95);
+    const rimLight = new THREE.DirectionalLight(CHROME.rim, 0.95);
     rimLight.position.set(-220, 110, -180);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0xc7a2aa, 0.62);
+    const fillLight = new THREE.DirectionalLight(CHROME.fill, 0.62);
     fillLight.position.set(0, -160, 160);
     scene.add(fillLight);
 
@@ -2133,6 +2273,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     orb.desiredRadius = defaultRad;
     orb.desiredTheta = orb.defaultTheta;
     orb.desiredPhi = orb.defaultPhi;
+    setViewSelection('free');
 
     // -------------------------------------------------------------------------
     // 3. Translucent Anatomical Cranium Ghost (fitted around real-scan anatomy)
@@ -2200,7 +2341,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
       new THREE.Float32BufferAttribute(centerLinePos, 3)
     );
     const centerLineMat = new THREE.LineBasicMaterial({
-      color: 0x5299d3,
+      color: CHROME.accent,
       transparent: true,
       opacity: 0.16,
     });
@@ -2279,14 +2420,14 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     const deformSampleStride = Math.max(1, Math.floor(nodeCount / 48));
     const spasmRadiusMul = new Float32Array(Math.max(1, nodeCount)).fill(1);
     let lastSpasmGeoKey = '';
-    const colorSpasmAmber = new THREE.Color(0xd99b26);
+    const colorSpasmAmber = new THREE.Color(VESSEL.stretched);
 
     // v8: Soft pulsing crimson 3D SAH extravasation cloud at perforation site
     const sahCloudGroup = new THREE.Group();
     sahCloudGroup.visible = false;
     const sahCoreMat = new THREE.MeshPhongMaterial({
-      color: 0xdc2626,
-      emissive: 0x991b1b,
+      color: VESSEL.bleed,
+      emissive: VESSEL.bleedEmissive,
       emissiveIntensity: 0.65,
       transparent: true,
       opacity: 0.58,
@@ -2294,7 +2435,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
       shininess: 30,
     });
     const sahHaloMat = new THREE.MeshBasicMaterial({
-      color: 0xef4444,
+      color: VESSEL.bleedHalo,
       transparent: true,
       opacity: 0.24,
       depthWrite: false,
@@ -2341,12 +2482,15 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
 
     // Hover indicator ring for Case Studio node selection
     const hoverRingGeo = new THREE.RingGeometry(2.8, 4.2, 24);
+    // Drawn exactly in the accent colour (no tone mapping or fog), like every other "selected" cue
     const hoverRingMat = new THREE.MeshBasicMaterial({
-      color: 0x5299d3,
+      color: CHROME.accent,
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.9,
       depthTest: false,
+      toneMapped: false,
+      fog: false,
     });
     const hoverRing = new THREE.Mesh(hoverRingGeo, hoverRingMat);
     hoverRing.visible = false;
@@ -2360,8 +2504,8 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     scene.add(clotGroup);
 
     const clotMat = new THREE.MeshPhongMaterial({
-      color: 0x991b1b,
-      emissive: 0xef4444,
+      color: VESSEL.clot,
+      emissive: VESSEL.clotGlow,
       emissiveIntensity: 0.45,
       shininess: 30,
       transparent: true,
@@ -2373,7 +2517,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
 
     // Outer pulsing target aura around clot
     const clotHaloMat = new THREE.MeshBasicMaterial({
-      color: 0xf87171,
+      color: VESSEL.clotHalo,
       transparent: true,
       opacity: 0.22,
       depthWrite: false,
@@ -2384,8 +2528,8 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     const emboliGroup = new THREE.Group();
     scene.add(emboliGroup);
     const emboliMat = new THREE.MeshPhongMaterial({
-      color: 0xea580c,
-      emissive: 0xf97316,
+      color: VESSEL.fragments,
+      emissive: VESSEL.fragmentsGlow,
       emissiveIntensity: 0.55,
     });
     const emboliSphereGeo = new THREE.SphereGeometry(1.7, 10, 8);
@@ -2393,23 +2537,27 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     // -------------------------------------------------------------------------
     // 6. Live 3D Coaxial Devices Group (BGC + Balloon, Aspiration, Micro, Wire + J-Tip, Stentriever)
     // -------------------------------------------------------------------------
+    // Device materials skip tone mapping: the filmic curve washes these light identity colours
+    // out toward white, and they must read as the same colour as the device's dot in the dock.
     const devicesGroup = new THREE.Group();
     scene.add(devicesGroup);
 
     const bgcMat = new THREE.MeshPhongMaterial({
-      color: 0x3b82f6,
-      emissive: 0x1d4ed8,
+      color: DEVICE.balloonGuide,
+      emissive: shade(DEVICE.balloonGuide, 0.6),
       emissiveIntensity: 0.25,
       shininess: 80,
+      toneMapped: false,
     });
     const bgcMesh = new THREE.Mesh(new THREE.BufferGeometry(), bgcMat);
     bgcMesh.renderOrder = 5;
     devicesGroup.add(bgcMesh);
 
     const bgcBalloonMat = new THREE.MeshPhongMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0284c7,
+      color: tint(DEVICE.balloonGuide, 0.35),
+      emissive: shade(DEVICE.balloonGuide, 0.6),
       emissiveIntensity: 0.35,
+      toneMapped: false,
       transparent: true,
       opacity: 0.55,
       shininess: 110,
@@ -2423,9 +2571,10 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     devicesGroup.add(bgcBalloonMesh);
 
     const aspMat = new THREE.MeshPhongMaterial({
-      color: 0x10b981,
-      emissive: 0x047857,
+      color: DEVICE.aspiration,
+      emissive: shade(DEVICE.aspiration, 0.6),
       emissiveIntensity: 0.3,
+      toneMapped: false,
       shininess: 85,
     });
     const aspMesh = new THREE.Mesh(new THREE.BufferGeometry(), aspMat);
@@ -2435,7 +2584,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     const aspSuctionRing = new THREE.Mesh(
       new THREE.TorusGeometry(2.6, 0.35, 8, 20),
       new THREE.MeshBasicMaterial({
-        color: 0x34d399,
+        color: tint(DEVICE.aspiration, 0.3),
         transparent: true,
         opacity: 0.85,
       })
@@ -2445,9 +2594,10 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
 
     // 35° angled distal bevel cuff on 6F SOFIA Plus (rotates visibly with aspiration.torqueDeg)
     const aspBevelMat = new THREE.MeshPhongMaterial({
-      color: 0xdbeafe,
-      emissive: 0x34d399,
+      color: tint(DEVICE.aspiration, 0.7),
+      emissive: DEVICE.aspiration,
       emissiveIntensity: 0.42,
+      toneMapped: false,
       shininess: 130,
       side: THREE.DoubleSide,
     });
@@ -2461,9 +2611,10 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     const bevelAxisZ = new THREE.Vector3();
 
     const mcMat = new THREE.MeshPhongMaterial({
-      color: 0x22d3ee,
-      emissive: 0x0891b2,
+      color: DEVICE.microcatheter,
+      emissive: shade(DEVICE.microcatheter, 0.6),
       emissiveIntensity: 0.38,
+      toneMapped: false,
       shininess: 90,
     });
     const mcMesh = new THREE.Mesh(new THREE.BufferGeometry(), mcMat);
@@ -2471,9 +2622,10 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     devicesGroup.add(mcMesh);
 
     const wireMat = new THREE.MeshPhongMaterial({
-      color: 0xfacc15,
-      emissive: 0xca8a04,
+      color: DEVICE.wire,
+      emissive: shade(DEVICE.wire, 0.7),
       emissiveIntensity: 0.55,
+      toneMapped: false,
       shininess: 120,
     });
     const wireMesh = new THREE.Mesh(new THREE.BufferGeometry(), wireMat);
@@ -2481,9 +2633,10 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     devicesGroup.add(wireMesh);
 
     const wireJTipMat = new THREE.MeshPhongMaterial({
-      color: 0xfde047,
-      emissive: 0xca8a04,
+      color: tint(DEVICE.wire, 0.2),
+      emissive: shade(DEVICE.wire, 0.7),
       emissiveIntensity: 0.45,
+      toneMapped: false,
       shininess: 145,
     });
     const wireJTipMesh = new THREE.Mesh(new THREE.BufferGeometry(), wireJTipMat);
@@ -2499,7 +2652,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     devicesGroup.add(wireJTipCapMesh);
 
     const stentLineMat = new THREE.LineBasicMaterial({
-      color: 0xf8fafc,
+      color: DEVICE.stent,
       transparent: true,
       opacity: 0.94,
     });
@@ -2669,8 +2822,8 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     // 7c. Dural Venous Sinuses (translucent, fade in during the venous DSA phase)
     // -------------------------------------------------------------------------
     const sinusMat = new THREE.MeshPhongMaterial({
-      color: 0x6f7fbf,
-      emissive: 0x1b1f3a,
+      color: VESSEL.veins,
+      emissive: VESSEL.veinsEmissive,
       emissiveIntensity: 0.6,
       shininess: 24,
       transparent: true,
@@ -2687,8 +2840,8 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     // -------------------------------------------------------------------------
     // 8. Plane A & Plane B C-Arm X-Ray Frustum Indicators
     // -------------------------------------------------------------------------
-    const frustumA = buildCArmFrustumGroup(0x5299d3); // Steel-blue Plane A
-    const frustumB = buildCArmFrustumGroup(0x2d936c); // Clinical green Plane B
+    const frustumA = buildCArmFrustumGroup(CHROME.beamFrontal); // Frontal X-ray beam
+    const frustumB = buildCArmFrustumGroup(CHROME.beamLateral); // Lateral X-ray beam
     frustumA.group.visible = false;
     frustumB.group.visible = false;
     scene.add(frustumA.group);
@@ -2732,6 +2885,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
         if (dragMode === 'orbit') {
           o.desiredTheta -= dx * 0.0085;
           o.desiredPhi = clamp(o.desiredPhi - dy * 0.0085, 0.14, Math.PI - 0.14);
+          if (movedPx >= 5 && viewSelectionRef.current !== 'free') setViewSelection('free');
         } else {
           const panScale = o.radius * 0.0014;
           const right = new THREE.Vector3();
@@ -2855,16 +3009,16 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     }
 
     const tmpColor = new THREE.Color();
-    const colorPerfused = new THREE.Color(0xf43f5e);
-    const colorEca = new THREE.Color(0xa65c6b);
-    const colorHypo = new THREE.Color(0x4e8bc4);
-    const colorContrast = new THREE.Color(0xcfe2f5);
-    const colorThresholdGlow = new THREE.Color(0x5299d3);
+    const colorPerfused = new THREE.Color(VESSEL.flowing);
+    const colorEca = new THREE.Color(VESSEL.flowingExternal);
+    const colorHypo = new THREE.Color(VESSEL.blocked);
+    const colorContrast = new THREE.Color(VESSEL.contrast);
+    const colorThresholdGlow = new THREE.Color(VESSEL.detectionTint);
     // Wall-tension tint: amber (moderate traction) -> crimson (high strain), only above ~0.15
-    const colorStrainAmber = new THREE.Color(0xd99b26);
-    const colorStrainCrimson = new THREE.Color(0xc0283c);
+    const colorStrainAmber = new THREE.Color(VESSEL.stretched);
+    const colorStrainCrimson = new THREE.Color(VESSEL.stretchedHigh);
     const tmpStrainColor = new THREE.Color();
-    const STRAIN_ONSET = 0.15;
+    const STRAIN_ONSET = STRAIN_VISIBLE_FROM;
     // Preallocated per-node RGB buffer for smooth per-ring linear color interpolation across subdivided rings
     const nodeColorBuf = new Float32Array(Math.max(1, nodeCount) * 3);
     const nodeIsEca = new Uint8Array(Math.max(1, nodeCount));
@@ -3520,7 +3674,7 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
       }
 
       // -----------------------------------------------------------------------
-      // v2 Live GPU Particle Stream (gated by clickable FLOW toggle pill)
+      // v2 Live GPU Particle Stream (gated by the `showFlow` prop)
       // -----------------------------------------------------------------------
       const flowEnabled = showFlowRef.current;
       const liveDrawn = flowEnabled ? updateLiveParticles(sim) : false;
@@ -3657,152 +3811,189 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     };
   }, [clinicalCase.id, clinicalCase.graph]);
 
-  const hasDeformation = Boolean(
-    simState?.deformation &&
-      simState.deformation.positions?.length === clinicalCase.graph.orderedNodeIds.length * 3
+  // Legend entries beyond the three basics appear only while the thing they explain is on screen.
+  const deformation = simState?.deformation;
+  // "Stretched wall" means the amber is plainly visible: a device is tenting the wall right now, or
+  // a real length of artery is tinted. The few nodes the parked guide catheter always straightens
+  // in the aortic arch do not count, or the entry would sit in the legend from the first second.
+  let wallIsStretched = false;
+  if (deformation) {
+    wallIsStretched = Boolean(deformation.wallContacts?.some((c) => c && c.strain > 0.25));
+    const strain = deformation.wallStrain;
+    if (!wallIsStretched && strain) {
+      const needed = Math.max(16, Math.round(strain.length * 0.02));
+      let tinted = 0;
+      for (let i = 0; i < strain.length && tinted < needed; i++) {
+        if (strain[i] > STRAIN_VISIBLE_FROM) tinted++;
+      }
+      wallIsStretched = tinted >= needed;
+    }
+  }
+  const inSpasm = Boolean(simState?.vasospasm?.active && simState.vasospasm.severity > 0.02);
+  const contrastInVessels = Boolean(
+    simState && (simState.contrast.injecting || simState.contrast.dsaActive)
   );
-  const hasLiveParticles = Boolean(simState?.particles && simState.particles.count > 0);
-  const hasVenousSinuses = Boolean(simState && clinicalCase.graph.venousSinuses?.length);
+  const veinsShowing = Boolean(
+    simState &&
+      clinicalCase.graph.venousSinuses?.length &&
+      simState.contrast.dsaActive &&
+      simState.contrast.dsaElapsedSec >= 3.4
+  );
+  const fragmentsLoose = Boolean(simState && simState.thrombus.distalEmboliNodeIds.length > 0);
+  const bleeding = Boolean(
+    simState?.perforation?.position &&
+      (simState.perforation.active || simState.perforation.extravasationMl > 0.15)
+  );
+
+  const pickerMode = Boolean(onSelectVesselNode);
+  // The top row holds the label (left) and the view presets (right). The picker hint sits between
+  // them when there is room and drops to its own row when the tile is narrow.
+  const hintFitsTopRow = tileSize.w >= 620;
+  const tooltipBelowCursor = hoveredInfo ? hoveredInfo.y < 56 : false;
+  const tooltipSlide = hoveredInfo && tileSize.w > 0 ? clamp(hoveredInfo.x / tileSize.w, 0, 1) : 0;
+
+  const legend: Array<{ label: string; title: string; swatch: string; ring?: boolean }> = [
+    {
+      label: 'Flowing',
+      title: 'Blood is flowing through these arteries (perfused)',
+      swatch: vesselSwatch(VESSEL.flowing),
+    },
+    {
+      label: 'Blocked',
+      title: 'No blood is reaching these arteries beyond the clot (ischaemic territory)',
+      swatch: vesselSwatch(VESSEL.blocked),
+    },
+    {
+      label: 'Clot',
+      title: 'The blood clot (thrombus)',
+      swatch: glowSwatch(VESSEL.clot, VESSEL.clotGlow, 0.75),
+      ring: true,
+    },
+  ];
+  if (wallIsStretched) {
+    legend.push({
+      label: 'Stretched wall',
+      title: 'A device is pushing on or straightening the artery wall here (wall strain)',
+      swatch: vesselSwatch(VESSEL.stretched),
+    });
+  }
+  if (inSpasm && !wallIsStretched) {
+    legend.push({
+      label: 'Spasm',
+      title: 'The artery has clamped down around the device (vasospasm)',
+      swatch: vesselSwatch(VESSEL.stretched),
+    });
+  }
+  if (bleeding) {
+    legend.push({
+      label: 'Bleeding',
+      title: 'Blood is leaking out of the artery (perforation, subarachnoid haemorrhage)',
+      swatch: materialSwatch(VESSEL.bleed),
+    });
+  }
+  if (fragmentsLoose) {
+    legend.push({
+      label: 'Loose fragments',
+      title: 'Pieces of clot that broke off and travelled further up (distal emboli)',
+      swatch: materialSwatch(VESSEL.fragments),
+    });
+  }
+  if (contrastInVessels) {
+    legend.push({
+      label: 'Contrast',
+      title: 'X-ray dye travelling through the arteries',
+      swatch: vesselSwatch(VESSEL.contrast),
+    });
+  }
+  if (veinsShowing) {
+    legend.push({
+      label: 'Veins',
+      title: 'Large veins draining the brain (dural venous sinuses), seen late in the angiogram',
+      swatch: materialSwatch(VESSEL.veins),
+    });
+  }
 
   return (
     <div
       ref={containerRef}
-      className={`relative w-full h-full min-h-[200px] bg-[#090c10] overflow-hidden rounded-md border border-[#263142] select-none ${className}`}
+      className={cx(
+        'relative h-full w-full min-h-[200px] select-none overflow-hidden rounded-panel bg-well',
+        className
+      )}
     >
-      {/* Top-Left 3D Vascular Twin Header Badge (compact so it never collides with AP/LAT/Top/Reset at 1280px) */}
-      <div className="pointer-events-none absolute top-2 left-2 flex flex-wrap items-center gap-1 z-10 max-w-[calc(100%-174px)]">
-        <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border bg-[#11161f]/90 border-[#263142] text-[#d8e0ea] font-mono text-[10px] font-semibold tracking-wider whitespace-nowrap">
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              hasDeformation ? 'bg-[#10b981]' : 'bg-[#5299d3]'
-            }`}
-            title={hasDeformation ? 'Live deformable arterial wall' : '3D Vascular Twin'}
-          />
-          3D TWIN
-        </span>
-        {simState && showCArmRays && (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#11161f]/90 border-[#263142] text-[#94a3b8] font-mono text-[9.5px] whitespace-nowrap">
-            <Eye className="w-2.5 h-2.5 text-[#5299d3]" />
-            BEAMS
-          </span>
-        )}
-        <button
-          type="button"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={() => setShowFlow((prev) => !prev)}
-          title={showFlow ? 'Hide hemodynamic flow streamlines' : 'Show hemodynamic flow streamlines'}
-          className={`pointer-events-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[9.5px] whitespace-nowrap transition-colors ${
-            showFlow
-              ? 'bg-[#11161f]/90 border-[#5299d3]/70 text-[#d8e0ea] hover:bg-[#1b2230]'
-              : 'bg-[#090c10]/85 border-[#263142] text-[#64748b] hover:text-[#94a3b8] hover:bg-[#11161f]'
-          }`}
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              showFlow ? 'bg-[#5299d3]' : 'bg-[#475569]'
-            }`}
-          />
-          FLOW
-        </button>
-        {onSelectVesselNode && (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#11161f]/90 border-[#263142] text-[#e2e8f0] font-mono text-[9.5px] whitespace-nowrap">
-            <Crosshair className="w-2.5 h-2.5 text-[#cf4a4a]" />
-            CLICK VESSEL
-          </span>
-        )}
-      </div>
+      {/* Top-left: what this monitor is. A plain label on the same quiet plate the X-ray monitors use. */}
+      <div className={cx('nv-hud absolute left-2 top-2 z-10 text-ink-1', PLATE)}>3D view</div>
 
-      {/* Top-Right Hospital 3D Orientation Views (AP · LAT · Top) + Reset */}
-      <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
-        <div className="flex items-center rounded border border-[#263142] bg-[#11161f]/90 overflow-hidden font-mono text-[9.5px]">
-          <button
-            type="button"
-            onClick={() => handleQuickView('ap')}
-            title="Anterior-Posterior (AP) view"
-            className="px-1.5 py-0.5 text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b2230] border-r border-[#263142] transition-colors"
-          >
-            AP
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickView('lat')}
-            title="Left Lateral (LAT) view"
-            className="px-1.5 py-0.5 text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b2230] border-r border-[#263142] transition-colors"
-          >
-            LAT
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickView('top')}
-            title="Superior axial (Top) Circle of Willis view"
-            className="px-1.5 py-0.5 text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1b2230] transition-colors"
-          >
-            Top
-          </button>
-        </div>
-        <button
-          type="button"
+      {/* Top-right: camera presets and reset (the canvas owns the pointer listeners, so these are safe on top) */}
+      <div className="absolute right-2 top-2 z-10 flex items-center gap-1">
+        <Segmented<ViewSelection>
+          size="sm"
+          ariaLabel="Viewing direction"
+          value={viewSelection}
+          options={QUICK_VIEW_OPTIONS}
+          onChange={handleQuickView}
+          className="!bg-surface-1/90 [&>button]:!h-7"
+        />
+        <IconButton
+          label="Reset the 3D view"
+          size="sm"
           onClick={handleResetView}
-          title="Reset 3D Camera"
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#11161f]/90 hover:bg-[#1b2230] border-[#263142] text-[#94a3b8] hover:text-[#e2e8f0] font-mono text-[9.5px] transition-colors"
+          className="!h-8 !w-8 !bg-surface-1/90 hover:!bg-surface-2 hover:!text-ink-1"
         >
-          <RotateCcw className="w-2.5 h-2.5" />
-          Reset
-        </button>
+          <RotateCcw className="h-3.5 w-3.5" />
+        </IconButton>
       </div>
 
-      {/* Hover Tooltip in Case Studio Interactive Placement Mode */}
-      {hoveredInfo && (
+      {/* Picker mode: say what a click does */}
+      {pickerMode && (
         <div
-          style={{
-            left: Math.min(hoveredInfo.x + 14, (containerRef.current?.clientWidth ?? 300) - 180),
-            top: Math.max(8, hoveredInfo.y - 34),
-          }}
-          className="pointer-events-none absolute z-20 px-2 py-1 rounded bg-[#11161f]/95 border border-[#263142] border-l-2 border-l-[#5299d3] shadow-md font-mono text-[10.5px] text-[#e2e8f0] whitespace-nowrap"
+          className={cx(
+            'pointer-events-none absolute inset-x-0 z-10 mx-auto flex h-7 w-fit items-center whitespace-nowrap rounded-full bg-surface-1/90 px-3 text-12 text-ink-1',
+            hintFitsTopRow ? 'top-2' : 'top-12'
+          )}
         >
-          <div className="font-semibold text-[#e2e8f0]">{hoveredInfo.name}</div>
-          <div className="text-[10px] text-[#94a3b8]">
-            Lumen Ø {hoveredInfo.diameterMm.toFixed(1)} mm · Click to set clot
-          </div>
+          Click an artery to place the clot
         </div>
       )}
 
-      {/* Bottom Legend Bar (clean wrapping single-line labels, never clips at 1280×800) */}
-      <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex flex-wrap items-end justify-between gap-1.5 font-mono text-[9.5px] text-[#94a3b8]">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 bg-[#090c10]/85 border border-[#263142] rounded px-2 py-0.5 max-w-full">
-          <span className="inline-flex items-center gap-1 whitespace-nowrap">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#d9475e]" />
-            Perfused
-          </span>
-          <span className="inline-flex items-center gap-1 whitespace-nowrap">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#4e8bc4]" />
-            Ischemic
-          </span>
-          <span className="inline-flex items-center gap-1 whitespace-nowrap">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#991b1b] ring-1 ring-[#cf4a4a]/60" />
-            Clot
-          </span>
-          {hasDeformation && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#d99b26]" />
-              Strain
-            </span>
-          )}
-          {hasLiveParticles && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#d6ebff]" />
-              Contrast
-            </span>
-          )}
-          {hasVenousSinuses && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#6f7fbf]" />
-              Venous
-            </span>
-          )}
+      {/* Picker mode: which artery is under the cursor. Slides with the cursor so it never leaves the tile. */}
+      {hoveredInfo && (
+        <div
+          style={{
+            left: hoveredInfo.x,
+            top: tooltipBelowCursor ? hoveredInfo.y + 20 : hoveredInfo.y - 12,
+            transform: `translate(${-tooltipSlide * 100}%, ${tooltipBelowCursor ? '0' : '-100%'})`,
+          }}
+          className="nv-popover pointer-events-none absolute z-20 w-max max-w-[calc(100%-16px)] px-2.5 py-1.5 text-12 text-ink-2"
+        >
+          <span className="font-medium text-ink-1">{hoveredInfo.name}</span>
+          {' · '}
+          {hoveredInfo.diameterMm.toFixed(1)} mm wide · click to place the clot
         </div>
-        <div className="hidden 2xl:block bg-[#090c10]/85 border border-[#263142] rounded px-1.5 py-0.5 whitespace-nowrap">
-          Drag: Orbit · Shift: Pan · Wheel: Zoom
+      )}
+
+      {/* Bottom: colour legend (left) and how to move the camera (right). Wraps upward in narrow tiles. */}
+      <div className="pointer-events-none absolute inset-x-2 bottom-2 z-10 flex flex-wrap-reverse items-end justify-between gap-x-4 gap-y-1">
+        <ul
+          className={cx('m-0 flex list-none flex-wrap items-center gap-x-3 gap-y-1 text-12 text-ink-2', PLATE)}
+        >
+          {legend.map((item) => (
+            <li
+              key={item.label}
+              title={item.title}
+              className="pointer-events-auto inline-flex cursor-default items-center gap-1.5 whitespace-nowrap"
+            >
+              <span
+                aria-hidden="true"
+                className={cx('h-2 w-2 rounded-full', item.ring && 'ring-1 ring-danger/70')}
+                style={{ backgroundColor: item.swatch }}
+              />
+              {item.label}
+            </li>
+          ))}
+        </ul>
+        <div className={cx('ml-auto whitespace-nowrap text-12 text-ink-3', PLATE)}>
+          Drag to rotate · scroll to zoom
         </div>
       </div>
     </div>

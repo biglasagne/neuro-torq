@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair } from 'lucide-react';
 import { MedicalVolume, VascularGraph, Vec3 } from '../types/simulation';
+import { Button, Chip, cx } from './ui';
 
 export interface MPRViewerProps {
   volume: MedicalVolume;
@@ -33,9 +34,30 @@ const TOPCOW_CLASS_NAMES: Record<number, string> = {
   15: '3rd-A2',
 };
 
-const COLOR_ICA_MCA: [number, number, number] = [34, 211, 238]; // #22d3ee
-const COLOR_ACA: [number, number, number] = [245, 158, 11]; // #f59e0b
-const COLOR_POSTERIOR: [number, number, number] = [167, 139, 250]; // #a78bfa
+// Vessel class colours painted into the slices. The legend under the planes is built from
+// these same constants, so the swatches can never drift from what is drawn.
+const COLOR_ICA_MCA: [number, number, number] = [34, 211, 238];
+const COLOR_ACA: [number, number, number] = [245, 158, 11];
+const COLOR_POSTERIOR: [number, number, number] = [167, 139, 250];
+
+const VESSEL_LEGEND: Array<{ label: string; title: string; color: [number, number, number] }> = [
+  { label: 'ICA / MCA', title: 'Internal carotid and middle cerebral arteries', color: COLOR_ICA_MCA },
+  { label: 'ACA', title: 'Anterior cerebral and anterior communicating arteries', color: COLOR_ACA },
+  {
+    label: 'Basilar / PCA',
+    title: 'Basilar, posterior cerebral and posterior communicating arteries',
+    color: COLOR_POSTERIOR,
+  },
+];
+
+// Overlay colours drawn on the canvas (design tokens as RGB, see src/index.css)
+const RGB_ACCENT = '110, 231, 197';
+const RGB_DANGER = '255, 122, 107';
+const RGB_INFO = '124, 184, 242';
+const RGB_INK = '238, 238, 234';
+
+/** Quiet backing plate so corner read-outs stay legible over bright bone. */
+const HUD_PLATE = 'rounded bg-well/60 px-1.5 py-0.5';
 
 /** ICA/MCA = cyan, ACA/ACom/3rd-A2 = amber, BA/PCA/PCom = violet */
 function topCowClassColor(cls: number): [number, number, number] {
@@ -77,9 +99,9 @@ interface PlaneConfig {
 }
 
 const PLANES: PlaneConfig[] = [
-  { plane: 'axial', title: 'AXIAL (Z)', top: 'A', bottom: 'P', left: 'R', right: 'L' },
-  { plane: 'coronal', title: 'CORONAL (Y)', top: 'S', bottom: 'I', left: 'R', right: 'L' },
-  { plane: 'sagittal', title: 'SAGITTAL (X)', top: 'S', bottom: 'I', left: 'A', right: 'P' },
+  { plane: 'axial', title: 'Axial', top: 'A', bottom: 'P', left: 'R', right: 'L' },
+  { plane: 'coronal', title: 'Coronal', top: 'S', bottom: 'I', left: 'R', right: 'L' },
+  { plane: 'sagittal', title: 'Sagittal', top: 'S', bottom: 'I', left: 'A', right: 'P' },
 ];
 
 export const MPRViewer: React.FC<MPRViewerProps> = ({
@@ -262,7 +284,8 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
       const offX = (canvasW - drawW) * 0.5;
       const offY = (canvasH - drawH) * 0.5;
 
-      ctx.fillStyle = '#05070a';
+      // Letterbox is pure black so the plane melts into its image well
+      ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, canvasW, canvasH);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
@@ -294,6 +317,18 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
         for (let i = 0; i < graph.orderedNodeIds.length; i++) {
           const node = graph.nodes[graph.orderedNodeIds[i]];
           if (!node) continue;
+          // Vessels that run outside the scanned block (neck, chest) have no place on a slice;
+          // without this check they would pile up as stray dots along the picture's edge.
+          const rawX = (node.position.x - volume.origin.x) / Math.max(1e-4, dx);
+          const rawY = (node.position.y - volume.origin.y) / Math.max(1e-4, dy);
+          const rawZ = (node.position.z - volume.origin.z) / Math.max(1e-4, dz);
+          if (
+            rawX < -0.5 || rawX > nx - 0.5 ||
+            rawY < -0.5 || rawY > ny - 0.5 ||
+            rawZ < -0.5 || rawZ > nz - 0.5
+          ) {
+            continue;
+          }
           const [nvx, nvy, nvz] = worldToVoxel(node.position, volume);
           const distSlices =
             plane === 'axial'
@@ -303,26 +338,26 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
                 : Math.abs(nvx - sx);
           if (distSlices > slabSlices) continue;
 
-          const [cx, cy] = voxToCanvas(nvx, nvy, nvz);
+          const [dotX, dotY] = voxToCanvas(nvx, nvy, nvz);
           const alpha =
             clamp(1 - distSlices / (slabSlices + 0.5), 0.18, 0.85) * (useMaskOverlay ? 0.5 : 1);
           ctx.fillStyle = useMaskOverlay
-            ? `rgba(248, 250, 252, ${alpha.toFixed(2)})`
-            : `rgba(82, 153, 211, ${alpha.toFixed(2)})`;
+            ? `rgba(${RGB_INK}, ${alpha.toFixed(2)})`
+            : `rgba(${RGB_INFO}, ${alpha.toFixed(2)})`;
           const radPx = useMaskOverlay
             ? Math.max(1.2, node.radius * fitScale * 0.35)
             : Math.max(1.5, node.radius * fitScale * 0.72);
           ctx.beginPath();
-          ctx.arc(cx, cy, radPx, 0, Math.PI * 2);
+          ctx.arc(dotX, dotY, radPx, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
       }
 
-      // Synchronized Steel-Blue Crosshairs at [sx, sy, sz]
+      // Synchronized crosshairs at [sx, sy, sz] (accent)
       const [crossX, crossY] = voxToCanvas(sx, sy, sz);
       ctx.save();
-      ctx.strokeStyle = 'rgba(82, 153, 211, 0.62)';
+      ctx.strokeStyle = `rgba(${RGB_ACCENT}, 0.6)`;
       ctx.lineWidth = Math.max(1, dpr);
       ctx.setLineDash([4 * dpr, 3 * dpr]);
       ctx.beginPath();
@@ -333,7 +368,7 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // Red Clot Target Reticle
+      // Red clot target reticle
       const [cvx, cvy, cvz] = clotVoxel;
       const [clotX, clotY] = voxToCanvas(cvx, cvy, cvz);
       const clotDist =
@@ -345,7 +380,7 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
 
       ctx.save();
       const onSlice = clotDist <= (showMip ? 6 : 2.5);
-      ctx.strokeStyle = onSlice ? 'rgba(220, 38, 38, 0.95)' : 'rgba(220, 38, 38, 0.45)';
+      ctx.strokeStyle = onSlice ? `rgba(${RGB_DANGER}, 0.95)` : `rgba(${RGB_DANGER}, 0.5)`;
       ctx.lineWidth = (onSlice ? 1.8 : 1.1) * dpr;
       if (!onSlice) ctx.setLineDash([3 * dpr, 3 * dpr]);
       ctx.beginPath();
@@ -353,7 +388,7 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
       ctx.stroke();
 
       if (onSlice) {
-        ctx.fillStyle = 'rgba(220, 38, 38, 0.9)';
+        ctx.fillStyle = `rgba(${RGB_DANGER}, 0.92)`;
         ctx.beginPath();
         ctx.arc(clotX, clotY, 2.2 * dpr, 0, Math.PI * 2);
         ctx.fill();
@@ -446,15 +481,31 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
     });
   };
 
-  const handleWheelSlice = (plane: PlaneType, e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const delta = e.deltaY > 0 ? 1 : -1;
-    setSlices(([sx, sy, sz]) => {
-      if (plane === 'axial') return [sx, sy, clamp(sz - delta, 0, Math.max(0, nz - 1))];
-      if (plane === 'coronal') return [sx, clamp(sy + delta, 0, Math.max(0, ny - 1)), sz];
-      return [clamp(sx + delta, 0, Math.max(0, nx - 1)), sy, sz];
-    });
-  };
+  // Wheel scrubs slices. React registers wheel listeners as passive, so preventDefault() would be
+  // ignored there; native non-passive listeners keep the wheel from ever scrolling a parent.
+  useEffect(() => {
+    const targets: Array<[PlaneType, HTMLCanvasElement | null]> = [
+      ['axial', axialCanvasRef.current],
+      ['coronal', coronalCanvasRef.current],
+      ['sagittal', sagittalCanvasRef.current],
+    ];
+    const cleanups: Array<() => void> = [];
+    for (const [plane, canvas] of targets) {
+      if (!canvas) continue;
+      const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        const delta = e.deltaY > 0 ? 1 : -1;
+        setSlices(([sx, sy, sz]) => {
+          if (plane === 'axial') return [sx, sy, clamp(sz - delta, 0, Math.max(0, nz - 1))];
+          if (plane === 'coronal') return [sx, clamp(sy + delta, 0, Math.max(0, ny - 1)), sz];
+          return [clamp(sx + delta, 0, Math.max(0, nx - 1)), sy, sz];
+        });
+      };
+      canvas.addEventListener('wheel', onWheel, { passive: false });
+      cleanups.push(() => canvas.removeEventListener('wheel', onWheel));
+    }
+    return () => cleanups.forEach((fn) => fn());
+  }, [nx, ny, nz]);
 
   const getSliceMeta = (plane: PlaneType) => {
     const [sx, sy, sz] = slices;
@@ -493,67 +544,74 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
   const unitLabel = volume.modality === 'TOF-MRA' ? 'SI' : 'HU';
   const hasMask =
     !!volume.segmentationMask && volume.segmentationMask.length === volume.data.length;
+  const showLegend = hasMask && showSegmentationOverlay;
 
   return (
-    <div className="h-full w-full flex flex-col min-h-0 gap-1 select-none">
-      {/* 3 Side-by-Side Unclipped MPR Planes (Axial, Coronal, Sagittal) */}
-      <div ref={gridRef} className="grid grid-cols-3 gap-1.5 flex-1 min-h-0">
+    <div className="flex h-full min-h-0 w-full select-none flex-col gap-2">
+      {/* Three linked planes. Each one is an image well: picture, corner read-outs, slice slider. */}
+      <div ref={gridRef} className="grid min-h-0 flex-1 grid-cols-3 gap-2">
         {PLANES.map((cfg) => {
           const meta = getSliceMeta(cfg.plane);
+          const hover = cursorHu && cursorHu.plane === cfg.plane ? cursorHu : null;
           return (
-            <div
-              key={cfg.plane}
-              className="flex flex-col min-h-0 bg-[#05070a] border border-[#252f3f] rounded overflow-hidden"
-            >
-              {/* Responsive Canvas Viewport (flex-1 min-h-0 prevents bottom clipping!) */}
-              <div className="relative flex-1 min-h-0 w-full bg-[#05070a] overflow-hidden">
+            <div key={cfg.plane} className="nv-well flex min-h-0 flex-col">
+              <div className="relative min-h-0 w-full flex-1 overflow-hidden">
                 <canvas
                   ref={canvasMap[cfg.plane]}
                   onClick={(e) => handleCanvasClick(cfg.plane, e)}
                   onMouseMove={(e) => handleCanvasMouseMove(cfg.plane, e)}
                   onMouseLeave={() => setCursorHu(null)}
-                  onWheel={(e) => handleWheelSlice(cfg.plane, e)}
-                  className="block w-full h-full cursor-crosshair"
+                  className="absolute inset-0 block h-full w-full cursor-crosshair"
                 />
 
-                {/* Top-Left Plane Label */}
-                <span className="pointer-events-none absolute top-1 left-1.5 px-1.5 py-[1px] rounded-sm border border-[#263142] bg-[#090c10]/85 font-mono text-[9.5px] font-semibold tracking-wider text-[#d6dde6]">
-                  {cfg.title}
-                </span>
+                {/* Top-left: plane name and slice position */}
+                <div className={cx('nv-hud absolute left-2 top-2', HUD_PLATE)}>
+                  <div>{cfg.title}</div>
+                  <div className="nv-hud-dim">
+                    {meta.index + 1} / {meta.max + 1}
+                  </div>
+                </div>
 
-                {/* Top-Right Slice Index */}
-                <span className="pointer-events-none absolute top-1 right-1.5 px-1.5 py-[1px] rounded-sm bg-[#090c10]/85 border border-[#263142] font-mono text-[9.5px] text-[#aab4c0] tabular-nums">
-                  {meta.index + 1}/{meta.max + 1}
-                </span>
-
-                {/* Radiological Orientation Letters (R/L/A/P/S/I) */}
-                <span className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 px-1 py-[1px] rounded-sm bg-[#090c10]/80 font-mono text-[9px] font-semibold text-[#e6ebf1] leading-none">
+                {/* Orientation letters (R/L, A/P, S/I), dim */}
+                <span className={cx('nv-hud nv-hud-dim absolute inset-x-0 top-2 mx-auto w-fit', HUD_PLATE)}>
                   {cfg.top}
                 </span>
-                <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 px-1 py-[1px] rounded-sm bg-[#090c10]/80 font-mono text-[9px] font-semibold text-[#e6ebf1] leading-none">
+                <span className={cx('nv-hud nv-hud-dim absolute inset-x-0 bottom-1 mx-auto w-fit', HUD_PLATE)}>
                   {cfg.bottom}
                 </span>
-                <span className="pointer-events-none absolute left-1 top-1/2 -translate-y-1/2 px-1 py-[1px] rounded-sm bg-[#090c10]/80 font-mono text-[9px] font-semibold text-[#e6ebf1] leading-none">
+                <span className={cx('nv-hud nv-hud-dim absolute inset-y-0 left-2 my-auto h-fit', HUD_PLATE)}>
                   {cfg.left}
                 </span>
-                <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 px-1 py-[1px] rounded-sm bg-[#090c10]/80 font-mono text-[9px] font-semibold text-[#e6ebf1] leading-none">
+                <span className={cx('nv-hud nv-hud-dim absolute inset-y-0 right-2 my-auto h-fit', HUD_PLATE)}>
                   {cfg.right}
                 </span>
+
+                {/* Bottom-left: what is under the pointer */}
+                {hover ? (
+                  <div className={cx('nv-hud absolute bottom-1 left-2 max-w-[46%]', HUD_PLATE)}>
+                    {hover.maskLabel ? <div className="text-accent">{hover.maskLabel}</div> : null}
+                    <div>
+                      {hover.value} {unitLabel}
+                    </div>
+                    <div className="nv-hud-dim">
+                      {hover.world.x.toFixed(0)}, {hover.world.y.toFixed(0)}, {hover.world.z.toFixed(0)} mm
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
-              {/* Always-Visible Slice Scrub Bar */}
-              <div className="h-6 shrink-0 flex items-center gap-1.5 px-2 bg-[#11161f] border-t border-[#252f3f]">
-                <span className="font-mono text-[9.5px] text-slate-400 w-12 shrink-0 tabular-nums">
-                  {meta.axis}:{meta.mm}
-                </span>
+              {/* Slice slider */}
+              <div className="flex h-7 shrink-0 items-center px-3">
                 <input
                   type="range"
                   min={0}
                   max={meta.max}
                   value={meta.index}
                   onChange={(e) => setPlaneSlice(cfg.plane, Number(e.target.value))}
-                  aria-label={`${cfg.title} slice slider`}
-                  className="cath-slider flex-1"
+                  onPointerUp={(e) => e.currentTarget.blur()}
+                  aria-label={`${cfg.title} slice`}
+                  title={`${cfg.title} slice ${meta.index + 1} of ${meta.max + 1} (${meta.axis} ${meta.mm} mm). Scroll over the picture to move through slices.`}
+                  className="nv-slider"
                 />
               </div>
             </div>
@@ -561,64 +619,49 @@ export const MPRViewer: React.FC<MPRViewerProps> = ({
         })}
       </div>
 
-      {/* Slim 24px Bottom PACS Status Strip (Legend · Live Cursor HU/Vessel · Center Clot) */}
-      <div className="h-6 shrink-0 flex items-center justify-between gap-2 px-2 rounded bg-[#0e131a] border border-[#252f3f] font-mono text-[10px]">
-        <div className="flex items-center gap-2 min-w-0 text-slate-400">
-          {hasMask && showSegmentationOverlay ? (
-            <>
-              <span className="text-slate-300 font-semibold shrink-0">TopCoW 13-Class</span>
-              <span className="inline-flex items-center gap-1 shrink-0">
-                <span className="w-2 h-2 rounded-sm bg-[#22d3ee]" />
-                ICA/MCA
+      {/* One quiet line under the planes: what the colours mean, and a way back to the clot */}
+      <div className="flex h-7 shrink-0 items-center justify-between gap-3 pl-1">
+        <div className="flex min-w-0 items-center gap-3 overflow-hidden text-12 text-ink-2">
+          {showLegend ? (
+            VESSEL_LEGEND.map((item) => (
+              <span key={item.label} title={item.title} className="inline-flex shrink-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: `rgb(${item.color.join(', ')})` }}
+                />
+                {item.label}
               </span>
-              <span className="inline-flex items-center gap-1 shrink-0">
-                <span className="w-2 h-2 rounded-sm bg-[#f59e0b]" />
-                ACA
-              </span>
-              <span className="inline-flex items-center gap-1 shrink-0">
-                <span className="w-2 h-2 rounded-sm bg-[#a78bfa]" />
-                BA/PCA
-              </span>
-            </>
+            ))
           ) : (
-            <span className="truncate text-slate-500">
-              {showSegmentationOverlay ? 'Vessel threshold overlay' : 'Native grayscale slices'}
+            <span className="truncate text-ink-3">
+              {showSegmentationOverlay ? 'Detected vessels are tinted blue' : 'Vessel colours are hidden'}
             </span>
           )}
-          {showMip && (
-            <span className="px-1.5 py-[1px] rounded-sm bg-[#19212e] border border-[#263142] text-slate-200 text-[9px] font-semibold shrink-0">
-              MIP SLAB
-            </span>
-          )}
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 rounded-full ring-1 ring-danger"
+            />
+            Clot
+          </span>
+          {showMip ? (
+            <Chip title="Each picture blends 11 neighbouring slices (maximum intensity projection)">
+              Thick slab
+            </Chip>
+          ) : null}
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
-          {cursorHu ? (
-            <span className="text-slate-200 tabular-nums">
-              {cursorHu.value} {unitLabel}{' '}
-              {cursorHu.maskLabel && (
-                <span className="text-[#5299d3] font-semibold">{cursorHu.maskLabel} </span>
-              )}
-              <span className="text-slate-500">
-                ({cursorHu.world.x.toFixed(0)}, {cursorHu.world.y.toFixed(0)},{' '}
-                {cursorHu.world.z.toFixed(0)})
-              </span>
-            </span>
-          ) : (
-            <span className="hidden md:inline text-slate-500">
-              Scroll: scrub slices · Click vessel: place clot
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => setSlices(clotVoxel)}
-            className="inline-flex items-center gap-1 px-2 py-[1px] rounded border border-[#263142] bg-[#19212e] hover:bg-[#222c3b] text-slate-200 text-[10px] font-sans font-semibold transition-colors"
-            title="Center all 3 MPR planes on thrombus location"
-          >
-            <Crosshair className="w-3 h-3 text-[#dc2626]" />
-            <span>Center Clot</span>
-          </button>
-        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="shrink-0"
+          icon={<Crosshair className="h-3.5 w-3.5" />}
+          onClick={() => setSlices(clotVoxel)}
+          title="Bring all three planes back to the clot"
+        >
+          Centre on clot
+        </Button>
       </div>
     </div>
   );

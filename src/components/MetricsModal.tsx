@@ -1,23 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   Check,
-  CheckCircle2,
+  ChevronUp,
   Copy,
   FileDown,
   FileJson,
-  Scan,
+  Info,
+  OctagonAlert,
+  RotateCcw,
+  ScanLine,
   ShieldCheck,
+  TriangleAlert,
   X,
-  XCircle,
 } from 'lucide-react';
 import type {
   ClinicalCase,
-  MTICIGrade,
   PerforationState,
   ProcedureMetrics,
   ProcedureReportData,
+  ProcedureTimelineSample,
+  SafetyWarning,
   SkinDoseMapState,
 } from '../types/simulation';
 import { computeProficiencyBreakdown } from '../engine/metricsEngine';
@@ -28,6 +31,8 @@ import {
   exportProcedureReportHtml,
 } from '../engine/procedureRecorder';
 import { createInitialSkinDoseMap } from '../engine/skinDoseTracker';
+import { GLOSSARY, MTICI_META, caseDisplayName, formatClock } from '../data/glossary';
+import { Button, Chip, Dialog, Segmented, cx, type ChipTone } from './ui';
 import { DynaCtModal } from './DynaCtModal';
 
 export interface MetricsModalProps {
@@ -44,55 +49,580 @@ export interface MetricsModalProps {
   onBackToStudio: () => void;
 }
 
-const MTICI_DESCRIPTIONS: Record<
-  MTICIGrade,
-  { label: string; detail: string; accent: string; border: string }
-> = {
-  '3': {
-    label: 'Complete Reperfusion',
-    detail: 'Full antegrade filling of all distal branches in the target territory.',
-    accent: 'text-[#4ec99a]',
-    border: 'border-[#2d936c]/70',
-  },
-  '2c': {
-    label: 'Near-Complete Reperfusion',
-    detail: 'Near-complete distal filling with slow flow in a few cortical branches.',
-    accent: 'text-[#4ec99a]',
-    border: 'border-[#2d936c]/70',
-  },
-  '2b': {
-    label: 'Substantial Reperfusion',
-    detail: 'Antegrade reperfusion of at least half of the occluded territory.',
-    accent: 'text-[#8cc0ea]',
-    border: 'border-[#2f6ea8]/80',
-  },
-  '2a': {
-    label: 'Partial Reperfusion',
-    detail: 'Antegrade reperfusion of less than half of the occluded territory.',
-    accent: 'text-[#e3b04b]',
-    border: 'border-[#d99b26]/60',
-  },
-  '1': {
-    label: 'Minimal Penetration',
-    detail: 'Contrast passes the occlusion with minimal distal branch filling.',
-    accent: 'text-[#e3b04b]',
-    border: 'border-[#d99b26]/60',
-  },
-  '0': {
-    label: 'No Reperfusion',
-    detail: 'No antegrade flow beyond the point of occlusion.',
-    accent: 'text-[#ef6a6a]',
-    border: 'border-[#cf4a4a]/60',
-  },
-};
+type DetailTab = 'benchmarks' | 'events' | 'force' | 'skin';
 
-function formatTime(sec: number): string {
-  const safe = Math.max(0, Math.floor(sec));
-  const m = Math.floor(safe / 60);
-  const s = safe % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+/* Token hex values, for SVG attributes only (see the design spec). */
+const HEX = {
+  surface1: '#171716',
+  line: '#2e2e2b',
+  ink1: '#eeeeea',
+  ink2: '#a8a8a1',
+  ink3: '#8c8c85',
+  accent: '#6ee7c5',
+  warn: '#f5b544',
+  danger: '#ff7a6b',
+  info: '#7cb8f2',
+} as const;
+
+/* -------------------------------------------------------------------------- */
+/* Plain-language copy                                                         */
+/* -------------------------------------------------------------------------- */
+
+interface BenchmarkRow {
+  label: string;
+  /** Clinical name, shown as the tooltip. */
+  clinical: string;
+  value: string;
+  target: string;
+  passed: boolean;
 }
 
+/**
+ * The engine decides pass / fail (computeProficiencyBreakdown); this only renames the seven
+ * benchmarks in plain words. Rows are matched by position; an unknown row keeps the engine's text.
+ */
+function buildBenchmarkRows(
+  metrics: ProcedureMetrics,
+  categories: Array<{ label: string; value: string; benchmark: string; passed: boolean }>
+): BenchmarkRow[] {
+  const attempts = metrics.passesAttempted;
+  const wall = metrics.wallTraumaEvents;
+  const plain: Array<Omit<BenchmarkRow, 'passed'>> = [
+    {
+      label: 'Blood flow restored',
+      clinical: 'Reperfusion outcome (mTICI)',
+      value: `mTICI ${metrics.mticiGrade} · ${Math.round(metrics.reperfusionPercent)}%`,
+      target: 'mTICI 2b or better',
+    },
+    {
+      label: 'Clot out on the first attempt',
+      clinical: 'First-pass effect',
+      value: `${attempts} ${attempts === 1 ? 'attempt' : 'attempts'}`,
+      target: '1 attempt',
+    },
+    {
+      label: 'X-ray time',
+      clinical: 'Fluoroscopy time',
+      value: formatClock(metrics.fluoroTimeSec),
+      target: 'under 05:00',
+    },
+    {
+      label: 'Dose',
+      clinical: 'Radiation dose (dose-area product, DAP)',
+      value: `${Math.round(metrics.dapMgyCm2).toLocaleString('en-US')} mGy·cm²`,
+      target: 'under 15,000 mGy·cm²',
+    },
+    {
+      label: 'Contrast',
+      clinical: 'Iodine contrast volume',
+      value: `${metrics.contrastUsedMl.toFixed(1)} mL`,
+      target: 'under 80 mL',
+    },
+    {
+      label: 'Gentle on the artery',
+      clinical: 'Vessel wall safety: peak tip force and wall trauma alerts',
+      value: `${metrics.peakForceN.toFixed(1)} N · ${wall} wall ${wall === 1 ? 'alert' : 'alerts'}`,
+      target: 'under 14 N, no wall alerts',
+    },
+    {
+      label: 'Final angiogram',
+      clinical: 'Control DSA confirmation',
+      value: metrics.controlDsaPerformed ? 'Taken' : 'Not taken',
+      target: 'taken at the end',
+    },
+  ];
+  return categories.map((cat, i) =>
+    plain[i]
+      ? { ...plain[i], passed: cat.passed }
+      : { label: cat.label, clinical: cat.label, value: cat.value, target: cat.benchmark, passed: cat.passed }
+  );
+}
+
+/** One sentence of feed-forward, chosen from the first benchmark that was missed. */
+function nextTimeTip(
+  rows: BenchmarkRow[],
+  metrics: ProcedureMetrics
+): { heading: string; text: string } {
+  const firstMissed = rows.findIndex((r) => !r.passed);
+  if (firstMissed === -1) {
+    return {
+      heading: 'Well done',
+      text: 'Every benchmark met. Try a harder case next, or switch to exam mode and do it without hints.',
+    };
+  }
+  const tips = [
+    metrics.passesAttempted === 0
+      ? 'The clot was not pulled out this time. Follow the guidance bar under the X-ray one step at a time, or watch the demo first.'
+      : 'Let the stent grip for a few more seconds and keep suction on while you pull.',
+    'Aim for one attempt: wait until the stent has fully gripped the clot, then pull back slowly and steadily.',
+    'Plan each move on the roadmap before you make it. Less time moving means less X-ray time.',
+    'Narrow the beam and take fewer angiograms to bring the dose down.',
+    'Use short contrast puffs and fewer angiograms to save contrast.',
+    'Advance more gently — ease off when the force bar turns amber.',
+    'Always finish with an angiogram to confirm the result.',
+  ];
+  return {
+    heading: 'Next time',
+    text: tips[firstMissed] ?? 'Open the benchmarks below to see what to work on.',
+  };
+}
+
+/** "A+ — Attending Level" → { letter: "A+", plain: "Expert level" } */
+function plainGrade(grade: string): { letter: string; plain: string } {
+  const letter = grade.split(' ')[0] || '';
+  const plain =
+    letter === 'A+'
+      ? 'Expert level'
+      : letter === 'A'
+        ? 'Proficient'
+        : letter === 'B'
+          ? 'Competent'
+          : letter === 'C'
+            ? 'Developing'
+            : 'Needs practice';
+  return { letter, plain };
+}
+
+/**
+ * Plain-language line for each event the simulator records, keyed by its code. The engine's own
+ * (clinical) message stays available as the tooltip. Unknown codes fall back to that message.
+ */
+const EVENT_COPY: Record<string, string> = {
+  CLOT_INTEGRATED: 'The stent gripped the clot.',
+  RIM_LOCKED: 'The clot got stuck at the catheter tip.',
+  ADAPT_CORKED: 'The clot was captured at the catheter tip.',
+  VACUUM_LOST: 'Suction was turned off during the pull and the clot came loose.',
+  BEND_SHEAR_OFF: 'The clot sheared off at a sharp bend.',
+  FAST_RETRIEVAL: 'Pulled back too fast.',
+  NO_FLOW_ARREST: 'Pulled the clot back without the balloon inflated.',
+  NO_ASPIRATION: 'Pulled the clot back with suction off.',
+  DISTAL_EMBOLIZATION: 'A clot fragment escaped downstream.',
+  CLOT_EXTRACTED: 'The clot was removed.',
+  VASOSPASM: 'The artery went into spasm.',
+  VASOSPASM_RESOLVED: 'The spasm settled.',
+  VERAPAMIL_INFUSED: 'Verapamil was given to relax the artery.',
+  VESSEL_PERFORATION: 'The artery wall was punctured and started to bleed.',
+  PERFORATION_SEALED: 'The bleeding was sealed with the balloon.',
+  CYCLIC_ASPIRATION: 'Switched to pulsed suction.',
+  PUSH_AND_FLUFF: 'The stent was deployed with a firm grip.',
+  BGC_MOVED_INFLATED: 'Tried to move the balloon guide while its balloon was inflated.',
+  STENT_PUSHED_DEPLOYED: 'Tried to push the stent forward while it was open.',
+  OPHTHALMIC_LEDGE: 'The aspiration catheter caught on a ledge in the carotid bend.',
+  UNSUPPORTED_MICROCATHETER: 'The microcatheter went ahead of the wire.',
+  FIRM_CLOT_BUCKLING: 'High resistance while crossing a firm clot.',
+  WIRE_PERFORATION_RISK: 'The wire reached the end of the artery.',
+  VESSEL_SIZE_MISMATCH: 'The device was too large for that artery.',
+  WALL_STRESS_HIGH: 'Pushed too hard on the artery wall.',
+  PERFORATOR_STRETCH: 'Pulled too hard and stretched small side branches.',
+  THREE_DRA_COMPLETE: '3D spin finished.',
+};
+
+function plainEvent(code: string, fallback?: string): string {
+  if (EVENT_COPY[code]) return EVENT_COPY[code];
+  if (fallback) return fallback;
+  const s = code.replace(/_/g, ' ').toLowerCase();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function formatArmAngle(laoRao: number, cranCaud: number): string {
+  const lr = Math.round(laoRao);
+  const cc = Math.round(cranCaud);
+  const lrStr = lr === 0 ? 'AP 0°' : lr > 0 ? `LAO ${lr}°` : `RAO ${Math.abs(lr)}°`;
+  const ccStr = cc === 0 ? '0°' : cc > 0 ? `CRAN ${cc}°` : `CAUD ${Math.abs(cc)}°`;
+  return `${lrStr} · ${ccStr}`;
+}
+
+/** Width of an element in CSS pixels, so the charts draw 1:1 and their text keeps its size. */
+function useElementWidth<T extends HTMLElement>(fallback: number): [React.RefObject<T>, number] {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState(fallback);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.round(el.clientWidth);
+      if (w > 0) setWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, width];
+}
+
+/* -------------------------------------------------------------------------- */
+/* Benchmarks                                                                  */
+/* -------------------------------------------------------------------------- */
+
+const BenchmarkList: React.FC<{ rows: BenchmarkRow[] }> = ({ rows }) => (
+  <ul className="m-0 list-none p-0">
+    {rows.map((row, i) => (
+      <li
+        key={row.label}
+        className={cx('flex h-8 items-center gap-3', i > 0 && 'border-t border-line')}
+      >
+        <span className="min-w-0 flex-1 truncate text-13 text-ink-1" title={row.clinical}>
+          {row.label}
+        </span>
+        <span className="w-[136px] shrink-0 whitespace-nowrap text-right text-13 font-medium text-ink-1">
+          {row.value}
+        </span>
+        <span className="w-[176px] shrink-0 whitespace-nowrap text-12 text-ink-3">Target: {row.target}</span>
+        <span
+          className={cx(
+            'flex w-[64px] shrink-0 items-center gap-1.5 text-12 font-medium',
+            row.passed ? 'text-accent' : 'text-danger'
+          )}
+        >
+          {row.passed ? <Check className="h-3.5 w-3.5" /> : <X className="h-3.5 w-3.5" />}
+          {row.passed ? 'Met' : 'Missed'}
+        </span>
+      </li>
+    ))}
+  </ul>
+);
+
+/* -------------------------------------------------------------------------- */
+/* What happened (event log)                                                   */
+/* -------------------------------------------------------------------------- */
+
+const EventList: React.FC<{ warnings: SafetyWarning[] }> = ({ warnings }) => {
+  if (warnings.length === 0) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center text-center">
+        <ShieldCheck className="h-7 w-7 text-accent" />
+        <div className="mt-3 text-14 font-medium text-ink-1">A clean run</div>
+        <p className="mt-1 max-w-sm text-13 text-ink-2">
+          Nothing went wrong: no injuries to the artery wall, no kinked devices and no clot fragments
+          escaping downstream.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <ul className="m-0 h-full list-none overflow-y-auto p-0 pr-1">
+      {warnings.map((w, i) => {
+        const icon =
+          w.severity === 'critical' ? (
+            <OctagonAlert className="h-4 w-4 text-danger" aria-label="Serious" />
+          ) : w.severity === 'warning' ? (
+            <TriangleAlert className="h-4 w-4 text-warn" aria-label="Caution" />
+          ) : (
+            <Info className="h-4 w-4 text-ink-3" aria-label="Note" />
+          );
+        return (
+          <li
+            key={w.id}
+            className={cx('flex items-start gap-3 py-2', i > 0 && 'border-t border-line')}
+            title={w.message}
+          >
+            <span className="mt-px shrink-0">{icon}</span>
+            <span className="min-w-0 flex-1 text-13 text-ink-1">{plainEvent(w.code, w.message)}</span>
+            <span className="shrink-0 text-12 text-ink-3">{formatClock(w.timestampSec)}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Force trace                                                                 */
+/* -------------------------------------------------------------------------- */
+
+/** One marker per excursion above 12 N: the highest sample of each run, not every sample. */
+function forcePeaks(timeline: ProcedureTimelineSample[]): ProcedureTimelineSample[] {
+  const peaks: ProcedureTimelineSample[] = [];
+  let best: ProcedureTimelineSample | null = null;
+  for (const p of timeline) {
+    if (p.tipForceN > 12) {
+      if (!best || p.tipForceN > best.tipForceN) best = p;
+    } else if (best) {
+      peaks.push(best);
+      best = null;
+    }
+  }
+  if (best) peaks.push(best);
+  return peaks;
+}
+
+const FT = {
+  H: 172,
+  padL: 30,
+  padR: 10,
+  forceTop: 18,
+  forceBottom: 94,
+  stretchTop: 124,
+  stretchBottom: 152,
+  maxForce: 20,
+  maxStretch: 8,
+} as const;
+
+/**
+ * Two small charts that share one time axis: the force at the device tip (against the range an
+ * expert stays in) and how far the artery was stretched. Hover to read any moment.
+ */
+const ForceTrace: React.FC<{ timeline: ProcedureTimelineSample[]; elapsedSec: number }> = ({
+  timeline,
+  elapsedSec,
+}) => {
+  const [hover, setHover] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [wrapRef, W] = useElementWidth<HTMLDivElement>(624);
+
+  const chart = useMemo(() => {
+    const maxT = Math.max(20, elapsedSec, timeline.length > 0 ? timeline[timeline.length - 1].tSec : 0);
+    const plotW = W - FT.padL - FT.padR;
+    const xOf = (t: number) => FT.padL + (Math.min(maxT, Math.max(0, t)) / maxT) * plotW;
+    const yForce = (f: number) =>
+      FT.forceTop +
+      (1 - Math.min(FT.maxForce, Math.max(0, f)) / FT.maxForce) * (FT.forceBottom - FT.forceTop);
+    const yStretch = (s: number) =>
+      FT.stretchTop +
+      (1 - Math.min(FT.maxStretch, Math.max(0, s)) / FT.maxStretch) * (FT.stretchBottom - FT.stretchTop);
+
+    const expert = buildAttendingGhostCurve(maxT);
+    const bandTop = expert.map((g) => `${xOf(g.tSec).toFixed(1)},${yForce(g.forceMaxN).toFixed(1)}`);
+    const bandBottom = [...expert]
+      .reverse()
+      .map((g) => `${xOf(g.tSec).toFixed(1)},${yForce(g.forceMinN).toFixed(1)}`);
+
+    return {
+      maxT,
+      plotW,
+      xOf,
+      yForce,
+      yStretch,
+      band: [...bandTop, ...bandBottom].join(' '),
+      forceLine: timeline.map((p) => `${xOf(p.tSec).toFixed(1)},${yForce(p.tipForceN).toFixed(1)}`).join(' '),
+      stretchLine: timeline
+        .map((p) => `${xOf(p.tSec).toFixed(1)},${yStretch(p.vesselShiftMm).toFixed(1)}`)
+        .join(' '),
+      spikes: forcePeaks(timeline).map((p) => ({
+        x: xOf(p.tSec),
+        y: yForce(p.tipForceN),
+        severe: p.tipForceN > 15,
+      })),
+      events: timeline.filter((p) => Boolean(p.eventCode)).map((p) => xOf(p.tSec)),
+    };
+  }, [timeline, elapsedSec, W]);
+
+  const hasTrace = timeline.length >= 2;
+  const hovered = hover !== null && hasTrace ? timeline[hover] : null;
+
+  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const svg = svgRef.current;
+    if (!svg || !hasTrace) return;
+    const rect = svg.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * W;
+    const t = ((x - FT.padL) / chart.plotW) * chart.maxT;
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < timeline.length; i++) {
+      const d = Math.abs(timeline[i].tSec - t);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    setHover(best);
+  };
+
+  const axisText = { fontSize: 11, fill: HEX.ink3 } as const;
+  const right = W - FT.padR;
+  const hx = hovered ? chart.xOf(hovered.tSec) : 0;
+
+  return (
+    <div className="flex h-full flex-col justify-between">
+      <div ref={wrapRef} className="relative">
+        <svg
+          ref={svgRef}
+          width={W}
+          height={FT.H}
+          viewBox={`0 0 ${W} ${FT.H}`}
+          className="block"
+          role="img"
+          aria-label="Force at the device tip and artery stretch over the course of the procedure"
+          onPointerMove={onMove}
+          onPointerLeave={() => setHover(null)}
+        >
+          {/* Force */}
+          <text x={0} y={11} {...axisText}>
+            Force at the tip (N)
+          </text>
+          {[5, 10].map((n) => (
+            <line key={n} x1={FT.padL} x2={right} y1={chart.yForce(n)} y2={chart.yForce(n)} stroke={HEX.line} />
+          ))}
+          <line x1={FT.padL} x2={right} y1={FT.forceBottom} y2={FT.forceBottom} stroke={HEX.line} />
+          {[5, 10, 15].map((n) => (
+            <text key={n} x={FT.padL - 8} y={chart.yForce(n) + 4} textAnchor="end" {...axisText}>
+              {n}
+            </text>
+          ))}
+          <polygon points={chart.band} fill={HEX.accent} fillOpacity={0.14} />
+          <line
+            x1={FT.padL}
+            x2={right}
+            y1={chart.yForce(15)}
+            y2={chart.yForce(15)}
+            stroke={HEX.danger}
+            strokeOpacity={0.65}
+          />
+          <text x={right} y={chart.yForce(15) - 5} textAnchor="end" {...axisText}>
+            Too much force above 15 N
+          </text>
+          {chart.events.map((x, i) => (
+            <line
+              key={i}
+              x1={x}
+              x2={x}
+              y1={FT.forceBottom + 2}
+              y2={FT.forceBottom + 8}
+              stroke={HEX.ink2}
+              strokeWidth={2}
+              strokeLinecap="round"
+            />
+          ))}
+          {hasTrace ? (
+            <polyline
+              points={chart.forceLine}
+              fill="none"
+              stroke={HEX.info}
+              strokeWidth={2}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          ) : null}
+          {chart.spikes.map((sp, i) => (
+            <circle
+              key={i}
+              cx={sp.x}
+              cy={sp.y}
+              r={4}
+              fill={sp.severe ? HEX.danger : HEX.warn}
+              stroke={HEX.surface1}
+              strokeWidth={2}
+            />
+          ))}
+
+          {/* Artery stretch */}
+          <text x={0} y={FT.stretchTop - 9} {...axisText}>
+            Artery stretch (mm)
+          </text>
+          <line x1={FT.padL} x2={right} y1={chart.yStretch(4)} y2={chart.yStretch(4)} stroke={HEX.line} />
+          <line x1={FT.padL} x2={right} y1={FT.stretchBottom} y2={FT.stretchBottom} stroke={HEX.line} />
+          {[4, 8].map((n) => (
+            <text key={n} x={FT.padL - 8} y={chart.yStretch(n) + 4} textAnchor="end" {...axisText}>
+              {n}
+            </text>
+          ))}
+          {hasTrace ? (
+            <polyline
+              points={chart.stretchLine}
+              fill="none"
+              stroke={HEX.ink2}
+              strokeWidth={2}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          ) : null}
+
+          {/* Shared time axis */}
+          {[0, 0.25, 0.5, 0.75, 1].map((u) => (
+            <text
+              key={u}
+              x={FT.padL + u * chart.plotW}
+              y={FT.H - 4}
+              textAnchor={u === 0 ? 'start' : u === 1 ? 'end' : 'middle'}
+              {...axisText}
+            >
+              {formatClock(u * chart.maxT)}
+            </text>
+          ))}
+
+          {/* Hover read-out */}
+          {hovered ? (
+            <g pointerEvents="none">
+              <line x1={hx} x2={hx} y1={FT.forceTop} y2={FT.stretchBottom} stroke={HEX.ink3} />
+              <circle
+                cx={hx}
+                cy={chart.yForce(hovered.tipForceN)}
+                r={4}
+                fill={HEX.info}
+                stroke={HEX.surface1}
+                strokeWidth={2}
+              />
+              <circle
+                cx={hx}
+                cy={chart.yStretch(hovered.vesselShiftMm)}
+                r={4}
+                fill={HEX.ink2}
+                stroke={HEX.surface1}
+                strokeWidth={2}
+              />
+            </g>
+          ) : null}
+        </svg>
+
+        {hovered ? (
+          <div
+            className="nv-popover pointer-events-none absolute top-3 z-10 whitespace-nowrap px-3 py-2 text-12 text-ink-2"
+            style={{
+              left: hx,
+              transform: hx > W * 0.6 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
+            }}
+          >
+            <div className="text-ink-3">{formatClock(hovered.tSec)}</div>
+            <div>
+              Force <span className="font-medium text-ink-1">{hovered.tipForceN.toFixed(1)} N</span>
+            </div>
+            <div>
+              Stretch <span className="font-medium text-ink-1">{hovered.vesselShiftMm.toFixed(1)} mm</span>
+            </div>
+            {hovered.eventCode ? <div className="text-ink-1">{plainEvent(hovered.eventCode)}</div> : null}
+          </div>
+        ) : null}
+
+        {!hasTrace ? (
+          <div className="pointer-events-none absolute inset-x-0 top-[46px] text-center text-13 text-ink-2">
+            Nothing recorded yet. Move a device and its force will be traced here.
+          </div>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-12 text-ink-2">
+        <span className="inline-flex items-center gap-2">
+          <span className="h-0.5 w-4 rounded-full bg-info" />
+          Your force
+        </span>
+        <span className="inline-flex items-center gap-2" title="The force an experienced operator stays within">
+          <span className="h-2.5 w-4 rounded-sm bg-accent/25" />
+          Expert range, 1.2–6.2 N
+        </span>
+        <span className="inline-flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-warn" />
+          Over 12 N
+        </span>
+        <span className="inline-flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-danger" />
+          Over 15 N
+        </span>
+        <span className="inline-flex items-center gap-2" title="A moment listed under “What happened”">
+          <span className="h-2 w-0.5 rounded-full bg-ink-2" />
+          Event
+        </span>
+      </div>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Skin dose                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** Sequential ramp for entrance skin dose (mGy). Unchanged from the dose tracker's map. */
 function skinDoseColor(mgy: number): string {
   if (mgy <= 1.5) return '#0d131c';
   if (mgy < 18) return '#132234';
@@ -105,13 +635,155 @@ function skinDoseColor(mgy: number): string {
   return '#cf4a4a';
 }
 
-function formatCranialAngle(laoRao: number, cranCaud: number): string {
-  const lr = Math.round(laoRao);
-  const cc = Math.round(cranCaud);
-  const lrStr = lr === 0 ? 'AP 0°' : lr > 0 ? `LAO ${lr}°` : `RAO ${Math.abs(lr)}°`;
-  const ccStr = cc === 0 ? '0°' : cc > 0 ? `CRAN ${cc}°` : `CAUD ${Math.abs(cc)}°`;
-  return `${lrStr} · ${ccStr}`;
-}
+const SKIN_RAMP_SAMPLES = [0, 10, 30, 80, 200, 500, 1000, 1700, 2500];
+
+const SkinDosePanel: React.FC<{ skinDose: SkinDoseMapState }> = ({ skinDose }) => {
+  const cols = Math.max(1, skinDose.cols);
+  const rows = Math.max(1, skinDose.rows);
+  const [wrapRef, fullW] = useElementWidth<HTMLDivElement>(624);
+  const W = Math.max(240, fullW - 252);
+  const H = 176;
+  const padL = 62;
+  const padR = 2;
+  const padT = 4;
+  const padB = 22;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const cellW = plotW / cols;
+  const cellH = plotH / rows;
+  const psd = Math.round(skinDose.peakSkinDoseMgy);
+
+  let hotIdx = -1;
+  let hotVal = 1;
+  for (let i = 0; i < skinDose.gridMgy.length; i++) {
+    if (skinDose.gridMgy[i] > hotVal) {
+      hotVal = skinDose.gridMgy[i];
+      hotIdx = i;
+    }
+  }
+  const hotCol = hotIdx >= 0 ? hotIdx % cols : -1;
+  const hotRow = hotIdx >= 0 ? Math.floor(hotIdx / cols) : -1;
+
+  // The dose grid runs from foot-tilt (row 0) to head-tilt and from RAO (column 0) to LAO.
+  const yOfRow = (r: number) => padT + (rows - 1 - r) * cellH;
+  const azOf = (c: number) => -135 + (c + 0.5) * (270 / cols);
+  const elOf = (r: number) => -45 + (r + 0.5) * (90 / rows);
+
+  const status: { tone: ChipTone; word: string; icon: React.ReactNode } =
+    psd >= 2000
+      ? { tone: 'danger', word: 'Over the limit', icon: <OctagonAlert className="h-3.5 w-3.5" /> }
+      : psd >= 800
+        ? { tone: 'warn', word: 'Getting high', icon: <TriangleAlert className="h-3.5 w-3.5" /> }
+        : { tone: 'accent', word: 'Safe', icon: <Check className="h-3.5 w-3.5" /> };
+
+  const away = skinDose.hotspotLaoRaoDeg >= 0 ? 'RAO' : 'LAO';
+  const advice =
+    psd >= 2000
+      ? `Over 2 Gy the skin can redden. Swing the frontal X-ray arm about 20° towards ${away}, narrow the beam and take fewer angiograms.`
+      : psd >= 800
+        ? `Getting close to 1 Gy. Swing the frontal X-ray arm about 15° towards ${away}, or narrow the beam.`
+        : 'Well below the 2 Gy limit. Keep the beam narrow and change the angle now and then to spread the dose.';
+
+  const axisText = { fontSize: 11, fill: HEX.ink3 } as const;
+
+  return (
+    <div ref={wrapRef} className="flex h-full gap-6">
+      <svg
+        width={W}
+        height={H}
+        viewBox={`0 0 ${W} ${H}`}
+        className="block shrink-0"
+        role="img"
+        aria-label="Map of X-ray dose to the skin, by X-ray arm angle"
+      >
+        {Array.from({ length: rows }).map((_, r) =>
+          Array.from({ length: cols }).map((__, c) => {
+            const val = skinDose.gridMgy[r * cols + c] ?? 0;
+            return (
+              <rect
+                key={`${r}-${c}`}
+                x={padL + c * cellW + 1}
+                y={yOfRow(r) + 1}
+                width={Math.max(1, cellW - 2)}
+                height={Math.max(1, cellH - 2)}
+                rx={2}
+                fill={skinDoseColor(val)}
+              >
+                <title>{`${formatArmAngle(azOf(c), elOf(r))} — ${Math.round(val).toLocaleString('en-US')} mGy`}</title>
+              </rect>
+            );
+          })
+        )}
+        {hotIdx >= 0 ? (
+          <circle
+            cx={padL + (hotCol + 0.5) * cellW}
+            cy={yOfRow(hotRow) + cellH * 0.5}
+            r={Math.min(cellW, cellH) * 0.42}
+            fill="none"
+            stroke={HEX.ink1}
+            strokeWidth={1.5}
+            pointerEvents="none"
+          />
+        ) : null}
+        <text x={padL - 8} y={padT + 12} textAnchor="end" {...axisText}>
+          CRAN 45°
+        </text>
+        <text x={padL - 8} y={padT + plotH * 0.5 + 4} textAnchor="end" {...axisText}>
+          0°
+        </text>
+        <text x={padL - 8} y={padT + plotH - 2} textAnchor="end" {...axisText}>
+          CAUD 45°
+        </text>
+        <text x={padL} y={H - 4} textAnchor="start" {...axisText}>
+          RAO 135°
+        </text>
+        <text x={padL + plotW * 0.5} y={H - 4} textAnchor="middle" {...axisText}>
+          AP 0°
+        </text>
+        <text x={padL + plotW} y={H - 4} textAnchor="end" {...axisText}>
+          LAO 135°
+        </text>
+      </svg>
+
+      <div className="flex min-w-0 flex-1 flex-col" style={{ height: H }}>
+        <div className="nv-label" title="Peak skin dose (PSD): the highest dose any one patch of skin received">
+          Highest skin dose
+        </div>
+        <div className="mt-1 flex items-center gap-2">
+          <span className="text-20 font-semibold text-ink-1">
+            {psd.toLocaleString('en-US')}
+            <span className="ml-1 text-13 font-normal text-ink-2">mGy</span>
+          </span>
+          <Chip tone={status.tone} icon={status.icon}>
+            {status.word}
+          </Chip>
+        </div>
+        <div className="mt-1 text-12 text-ink-3">
+          Limit 2,000 mGy · hottest spot{' '}
+          {psd > 0 ? formatArmAngle(skinDose.hotspotLaoRaoDeg, skinDose.hotspotCranCaudDeg) : 'none yet'}
+        </div>
+        <p className="mt-3 text-13 text-ink-2" title={skinDose.alaraAdvice ?? undefined}>
+          {advice}
+        </p>
+        <div className="mt-auto">
+          <div className="flex gap-0.5">
+            {SKIN_RAMP_SAMPLES.map((v) => (
+              <span key={v} className="h-2 flex-1 rounded-sm" style={{ backgroundColor: skinDoseColor(v) }} />
+            ))}
+          </div>
+          <div className="mt-1 flex justify-between text-12 text-ink-3">
+            <span>0</span>
+            <span>2,000+ mGy</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Results                                                                     */
+/* -------------------------------------------------------------------------- */
 
 export const MetricsModal: React.FC<MetricsModalProps> = ({
   open,
@@ -127,86 +799,92 @@ export const MetricsModal: React.FC<MetricsModalProps> = ({
   onBackToStudio,
 }) => {
   const breakdown = useMemo(() => computeProficiencyBreakdown(metrics), [metrics]);
+  const [tab, setTab] = useState<DetailTab>('benchmarks');
   const [copied, setCopied] = useState(false);
-  const [rightTab, setRightTab] = useState<'events' | 'ghost' | 'skinDose'>('events');
+  const [exportOpen, setExportOpen] = useState(false);
   const [dynaCtOpen, setDynaCtOpen] = useState(false);
 
-  const safeReport = reportData ?? createEmptyProcedureReport(false);
-  const safeSkinDose = useMemo(
-    () => skinDose ?? createInitialSkinDoseMap(),
-    [skinDose]
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const exportRef = useRef<HTMLDivElement | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  const safeReport = useMemo(() => reportData ?? createEmptyProcedureReport(false), [reportData]);
+  const safeSkinDose = useMemo(() => skinDose ?? createInitialSkinDoseMap(), [skinDose]);
+
+  // Start from the summary every time Results opens.
+  useEffect(() => {
+    if (open) return;
+    setTab('benchmarks');
+    setExportOpen(false);
+    setDynaCtOpen(false);
+    setCopied(false);
+  }, [open]);
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    },
+    []
   );
 
-  const ghostChart = useMemo(() => {
-    const timeline = safeReport.timeline;
-    const maxT = Math.max(
-      20,
-      metrics.procedureElapsedSec,
-      timeline.length > 0 ? timeline[timeline.length - 1].tSec : 0
-    );
-    const ghost = buildAttendingGhostCurve(maxT);
+  // Escape closes the export menu first, then Results. A dialog stacked on top (the CT check,
+  // help) handles its own Escape, so this one stands down unless Results is the top dialog.
+  const escRef = useRef({ exportOpen, onContinue });
+  escRef.current = { exportOpen, onContinue };
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const mine = bodyRef.current?.closest('[role="dialog"]');
+      const all = document.querySelectorAll('[role="dialog"]');
+      if (mine && all.length > 0 && all[all.length - 1] !== mine) return;
+      e.stopPropagation();
+      if (escRef.current.exportOpen) setExportOpen(false);
+      else escRef.current.onContinue();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open]);
 
-    const W = 380;
-    const H = 175;
-    const padL = 28;
-    const padR = 28;
-    const padT = 12;
-    const padB = 22;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-    const maxForce = 20;
-    const maxShift = 8;
-
-    const xOf = (t: number) => padL + (Math.min(maxT, Math.max(0, t)) / maxT) * plotW;
-    const yForce = (f: number) => padT + (1 - Math.min(maxForce, Math.max(0, f)) / maxForce) * plotH;
-    const yShift = (s: number) => padT + (1 - Math.min(maxShift, Math.max(0, s)) / maxShift) * plotH;
-
-    const topPts = ghost.map((g) => `${xOf(g.tSec).toFixed(1)},${yForce(g.forceMaxN).toFixed(1)}`).join(' ');
-    const botPts = [...ghost]
-      .reverse()
-      .map((g) => `${xOf(g.tSec).toFixed(1)},${yForce(g.forceMinN).toFixed(1)}`)
-      .join(' ');
-    const bandPolygon = `${topPts} ${botPts}`;
-
-    const forceLine = timeline
-      .map((p) => `${xOf(p.tSec).toFixed(1)},${yForce(p.tipForceN).toFixed(1)}`)
-      .join(' ');
-    const shiftLine = timeline
-      .map((p) => `${xOf(p.tSec).toFixed(1)},${yShift(p.vesselShiftMm).toFixed(1)}`)
-      .join(' ');
-
-    const spikes = timeline
-      .filter((p) => p.tipForceN > 12)
-      .map((p) => ({
-        x: xOf(p.tSec),
-        y: yForce(p.tipForceN),
-        severe: p.tipForceN > 15,
-      }));
-
-    const milestones = timeline
-      .filter((p) => Boolean(p.eventCode))
-      .map((p) => ({
-        x: xOf(p.tSec),
-        code: p.eventCode!,
-      }));
-
-    return { W, H, padL, padR, padT, padB, maxT, yForce, yShift, bandPolygon, forceLine, shiftLine, spikes, milestones };
-  }, [safeReport.timeline, metrics.procedureElapsedSec]);
+  // Click outside closes the export menu.
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (exportRef.current && !exportRef.current.contains(e.target as Node)) setExportOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [exportOpen]);
 
   if (!open) return null;
 
-  const mticiMeta = MTICI_DESCRIPTIONS[metrics.mticiGrade] ?? MTICI_DESCRIPTIONS['0'];
+  const outcome = MTICI_META[metrics.mticiGrade] ?? MTICI_META['0'];
+  const tone: 'accent' | 'warn' | 'danger' = outcome.success
+    ? 'accent'
+    : metrics.mticiGrade === '2a'
+      ? 'warn'
+      : 'danger';
+  const reperfusion = Math.round(Math.max(0, Math.min(100, metrics.reperfusionPercent)));
   const score = Math.round(Math.max(0, Math.min(100, metrics.overallScore)));
+  const grade = plainGrade(breakdown.grade);
+  const rows = buildBenchmarkRows(metrics, breakdown.categories);
+  const metCount = rows.filter((r) => r.passed).length;
+  const tip = nextTimeTip(rows, metrics);
+  const caseName = caseDisplayName(clinicalCase.occlusionLabel);
+  const mticiMeaning = GLOSSARY.find((g) => g.term === 'mTICI')?.meaning ?? '';
+
+  const ringRadius = 44;
+  const ringLength = 2 * Math.PI * ringRadius;
 
   const handleCopySummary = async () => {
     const lines = [
-      'NeuroVIST Mechanical Thrombectomy Procedure Note',
-      `Case: ${clinicalCase.title} — ${clinicalCase.occlusionLabel} (${clinicalCase.patientAge}${clinicalCase.patientSex}, NIHSS ${clinicalCase.nihss})${safeReport.examModeUsed ? ' [BLIND EXAM]' : ''}`,
-      `Final Reperfusion: mTICI ${metrics.mticiGrade} (${mticiMeta.label}, ${Math.round(metrics.reperfusionPercent)}%)`,
-      `Passes: ${metrics.passesAttempted} | Control DSA: ${metrics.controlDsaPerformed ? 'Performed' : 'Not performed'}`,
-      `Fluoro Time: ${formatTime(metrics.fluoroTimeSec)} (${metrics.dsaRunsCount} DSA runs) | DAP: ${Math.round(metrics.dapMgyCm2)} mGy·cm² | Contrast: ${metrics.contrastUsedMl.toFixed(1)} mL`,
-      `Peak Tip Force: ${metrics.peakForceN.toFixed(1)} N | Wall Events: ${metrics.wallTraumaEvents}`,
-      `Proficiency Score: ${score}/100 (${breakdown.grade})`,
+      'NeuroVIST results',
+      `Case: ${caseName} (${clinicalCase.patientAge} ${clinicalCase.patientSex}, NIHSS ${clinicalCase.nihss})${safeReport.examModeUsed ? ' [exam mode]' : ''}`,
+      `Result: ${outcome.plain} — mTICI ${metrics.mticiGrade} (${outcome.clinical}, ${reperfusion}%)`,
+      `Attempts: ${metrics.passesAttempted} | Final angiogram: ${metrics.controlDsaPerformed ? 'taken' : 'not taken'}`,
+      `Total time: ${formatClock(metrics.procedureElapsedSec)} | X-ray time: ${formatClock(metrics.fluoroTimeSec)} (${metrics.dsaRunsCount} ${metrics.dsaRunsCount === 1 ? 'angiogram' : 'angiograms'}) | Dose: ${Math.round(metrics.dapMgyCm2)} mGy·cm² | Contrast: ${metrics.contrastUsedMl.toFixed(1)} mL`,
+      `Peak force: ${metrics.peakForceN.toFixed(1)} N | Wall alerts: ${metrics.wallTraumaEvents}`,
+      `Score: ${score}/100 (${breakdown.grade})`,
     ];
     const text = lines.join('\n');
     try {
@@ -223,596 +901,315 @@ export const MetricsModal: React.FC<MetricsModalProps> = ({
         document.body.removeChild(ta);
       }
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2200);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 2200);
     } catch {
       setCopied(false);
     }
   };
 
-  const radius = 38;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - score / 100);
-  const scoreColor =
-    score >= 85 ? '#2d936c' : score >= 70 ? '#5299d3' : score >= 50 ? '#d99b26' : '#cf4a4a';
-  const passedCount = breakdown.categories.filter((c: { passed: boolean }) => c.passed).length;
-
-  const kpis: Array<{ label: string; value: string; sub: string; warn?: boolean }> = [
-    { label: 'Passes', value: String(metrics.passesAttempted), sub: 'First-pass goal ≤ 1' },
-    { label: 'Fluoro time', value: formatTime(metrics.fluoroTimeSec), sub: `${metrics.dsaRunsCount} DSA runs` },
-    { label: 'DAP', value: String(Math.round(metrics.dapMgyCm2)), sub: 'mGy·cm²' },
-    { label: 'Contrast', value: metrics.contrastUsedMl.toFixed(1), sub: 'mL' },
+  const numbers: Array<{ label: string; value: string; unit?: string; title: string }> = [
     {
-      label: 'Peak force',
-      value: `${metrics.peakForceN.toFixed(1)} N`,
-      sub: 'Tip force',
-      warn: metrics.peakForceN > 15,
+      label: 'Attempts',
+      value: String(metrics.passesAttempted),
+      title: 'How many times you pulled back to remove the clot (passes). One is the goal.',
     },
     {
-      label: 'Wall events',
-      value: String(metrics.wallTraumaEvents),
-      sub: 'Safe goal: 0',
-      warn: metrics.wallTraumaEvents > 0,
+      label: 'Total time',
+      value: formatClock(metrics.procedureElapsedSec),
+      title: 'Time from the start of the case',
+    },
+    {
+      label: 'X-ray time',
+      value: formatClock(metrics.fluoroTimeSec),
+      title: `Fluoroscopy time · ${metrics.dsaRunsCount} ${metrics.dsaRunsCount === 1 ? 'angiogram' : 'angiograms'} recorded`,
+    },
+    {
+      label: 'Contrast',
+      value: metrics.contrastUsedMl.toFixed(1),
+      unit: 'mL',
+      title: 'Iodine contrast injected',
+    },
+    {
+      label: 'Peak force',
+      value: metrics.peakForceN.toFixed(1),
+      unit: 'N',
+      title: 'The hardest any device tip pushed on the artery wall',
     },
   ];
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3">
-      <div className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-lg bg-[#11161f] border border-[#324156] shadow-[0_20px_60px_rgba(0,0,0,0.7)] overflow-hidden">
-        {/* Header */}
-        <div className="px-4 py-2.5 border-b border-[#252f3f] flex items-center justify-between gap-4 shrink-0">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="text-[14.5px] font-semibold text-slate-50 leading-tight">Case Debrief</h2>
-              {safeReport.examModeUsed && (
-                <span className="px-1.5 py-[1px] rounded border border-[#d99b26]/70 text-[#f3ca74] bg-[#221a0c] font-mono text-[10px] font-semibold">
-                  BLIND EXAM
-                </span>
-              )}
-            </div>
-            <p className="text-[11.5px] text-slate-400 truncate">
-              {clinicalCase.occlusionLabel} · {clinicalCase.patientAge}
-              {clinicalCase.patientSex} · NIHSS {clinicalCase.nihss}
-              {clinicalCase.archType === 'Custom' ? '' : ` · ${clinicalCase.archType} arch`}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onContinue}
-            className="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-[#1b2230]"
-            title="Close"
+  const eventCount = metrics.warnings.length;
+  const detailMeta =
+    tab === 'benchmarks'
+      ? `${metCount} of ${rows.length} met`
+      : tab === 'events'
+        ? eventCount === 0
+          ? 'No events'
+          : `${eventCount} ${eventCount === 1 ? 'event' : 'events'}`
+        : tab === 'force'
+          ? `Peak ${metrics.peakForceN.toFixed(1)} N`
+          : `Peak ${Math.round(safeSkinDose.peakSkinDoseMgy).toLocaleString('en-US')} mGy`;
+
+  const nextIsPrimary = outcome.success && hasNextCase;
+
+  const menuItem =
+    'flex h-9 w-full items-center gap-3 rounded-control border-0 bg-transparent px-3 text-left text-13 text-ink-1 hover:bg-surface-2 cursor-pointer';
+
+  const footer = (
+    <>
+      <div className="flex items-center gap-2">
+        <Button variant="ghost" onClick={onBackToStudio}>
+          Back to cases
+        </Button>
+        <div ref={exportRef} className="relative">
+          <Button
+            aria-haspopup="menu"
+            aria-expanded={exportOpen}
+            onClick={() => setExportOpen((v) => !v)}
+            icon={copied ? <Check className="h-4 w-4 text-accent" /> : undefined}
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-[1.5fr_1fr] gap-2.5">
-            {/* mTICI */}
-            <div className={`rounded-lg p-3 bg-[#0e131a] border ${mticiMeta.border}`}>
-              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
-                Final angiographic outcome
-              </div>
-              <div className="mt-1 flex items-baseline gap-2.5 flex-wrap">
-                <span className={`text-[28px] leading-none font-bold font-mono ${mticiMeta.accent}`}>
-                  mTICI {metrics.mticiGrade}
-                </span>
-                <span className="text-[14px] font-semibold text-slate-100">{mticiMeta.label}</span>
-              </div>
-              <p className="mt-1 text-[12px] text-slate-400 leading-snug">{mticiMeta.detail}</p>
-              <div className="mt-2">
-                <div className="flex justify-between text-[11.5px] text-slate-400 mb-1">
-                  <span>Target territory reperfusion</span>
-                  <span className="font-mono tabular-nums text-slate-200">
-                    {Math.round(metrics.reperfusionPercent)}%
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-[#0b0f15] border border-[#252f3f] overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all duration-500"
-                    style={{
-                      width: `${Math.max(2, Math.min(100, metrics.reperfusionPercent))}%`,
-                      backgroundColor: metrics.reperfusionPercent >= 50 ? '#2d936c' : '#d99b26',
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Score */}
-            <div className="rounded-lg p-3 bg-[#0e131a] border border-[#252f3f] flex items-center gap-3.5">
-              <div className="relative w-20 h-20 shrink-0 flex items-center justify-center">
-                <svg className="w-20 h-20 -rotate-90" viewBox="0 0 96 96">
-                  <circle cx="48" cy="48" r={radius} fill="none" stroke="#222d3f" strokeWidth="7" />
-                  <circle
-                    cx="48"
-                    cy="48"
-                    r={radius}
-                    fill="none"
-                    stroke={scoreColor}
-                    strokeWidth="7"
-                    strokeLinecap="round"
-                    strokeDasharray={circumference}
-                    strokeDashoffset={dashOffset}
-                  />
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-[22px] font-bold font-mono text-slate-50 tabular-nums leading-none">
-                    {score}
-                  </span>
-                  <span className="text-[9.5px] font-mono text-slate-500">/ 100</span>
-                </div>
-              </div>
-              <div className="min-w-0 space-y-0.5">
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
-                  Proficiency
-                </div>
-                <div className="text-[14px] font-semibold text-slate-50 leading-tight">{breakdown.grade}</div>
-                <div className="text-[11.5px] text-slate-400">
-                  Control DSA:{' '}
-                  <span className={metrics.controlDsaPerformed ? 'text-[#4ec99a]' : 'text-[#e3b04b]'}>
-                    {metrics.controlDsaPerformed ? 'Done' : 'Not performed'}
-                  </span>
-                </div>
-                <div className="text-[11.5px] text-slate-400 font-mono tabular-nums">
-                  Procedure {formatTime(metrics.procedureElapsedSec)}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* KPIs */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-            {kpis.map((k) => (
-              <div key={k.label} className="rounded-md px-2.5 py-2 bg-[#0e131a] border border-[#252f3f]">
-                <div className="text-[11px] text-slate-500">{k.label}</div>
-                <div
-                  className={`text-[17px] leading-tight font-semibold font-mono tabular-nums ${
-                    k.warn ? 'text-[#ef6a6a]' : 'text-slate-50'
-                  }`}
-                >
-                  {k.value}
-                </div>
-                <div className="text-[10.5px] text-slate-500">{k.sub}</div>
-              </div>
-            ))}
-          </div>
-
-          {/* Benchmarks + Event Log / Force & Ghost Switch */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-            <div className="rounded-lg bg-[#0e131a] border border-[#252f3f] p-2.5">
-              <div className="flex items-center justify-between mb-1.5">
-                <h3 className="text-[12px] font-semibold text-slate-200">Benchmarks</h3>
-                <span className="text-[11px] font-mono text-slate-400">
-                  {passedCount}/{breakdown.categories.length} passed
-                </span>
-              </div>
-              <div className="space-y-1">
-                {breakdown.categories.map(
-                  (cat: { label: string; value: string; benchmark: string; passed: boolean }) => (
-                    <div
-                      key={cat.label}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-[#11161f] border border-[#252f3f]"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        {cat.passed ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#2d936c] shrink-0" />
-                        ) : (
-                          <XCircle className="w-3.5 h-3.5 text-[#cf4a4a] shrink-0" />
-                        )}
-                        <div className="min-w-0 leading-tight">
-                          <div className="text-[12px] font-medium text-slate-100 truncate">{cat.label}</div>
-                          <div className="text-[10.5px] text-slate-500">Target: {cat.benchmark}</div>
-                        </div>
-                      </div>
-                      <div
-                        className={`text-[11.5px] font-mono font-semibold shrink-0 tabular-nums ${
-                          cat.passed ? 'text-[#4ec99a]' : 'text-[#ef6a6a]'
-                        }`}
-                      >
-                        {cat.value}
-                      </div>
-                    </div>
-                  )
-                )}
-              </div>
-            </div>
-
-            <div className="rounded-lg bg-[#0e131a] border border-[#252f3f] p-2.5 flex flex-col max-h-[340px]">
-              <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
-                <div className="flex items-center bg-[#090c10] border border-[#252f3f] rounded p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setRightTab('events')}
-                    className={`px-2 py-0.5 rounded-[3px] text-[11px] font-semibold transition-colors ${
-                      rightTab === 'events'
-                        ? 'bg-[#2f6ea8] text-white'
-                        : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                  >
-                    Event Log
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRightTab('ghost')}
-                    className={`px-2 py-0.5 rounded-[3px] text-[11px] font-semibold transition-colors ${
-                      rightTab === 'ghost'
-                        ? 'bg-[#2f6ea8] text-white'
-                        : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                  >
-                    Force &amp; Ghost
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRightTab('skinDose')}
-                    className={`px-2 py-0.5 rounded-[3px] text-[11px] font-semibold transition-colors ${
-                      rightTab === 'skinDose'
-                        ? 'bg-[#2f6ea8] text-white'
-                        : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                  >
-                    Skin Dose
-                  </button>
-                </div>
-                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                  {rightTab === 'events'
-                    ? `${metrics.warnings.length} event${metrics.warnings.length === 1 ? '' : 's'}`
-                    : rightTab === 'ghost'
-                      ? `${safeReport.timeline.length} samples`
-                      : `PSD ${Math.round(safeSkinDose.peakSkinDoseMgy)} mGy`}
-                </span>
-              </div>
-
-              {rightTab === 'events' ? (
-                metrics.warnings.length === 0 ? (
-                  <div className="flex-1 flex flex-col items-center justify-center text-center py-6 px-4 rounded-md bg-[#10281f]/60 border border-[#2d936c]/30">
-                    <ShieldCheck className="w-7 h-7 text-[#2d936c] mb-2" />
-                    <div className="text-[13px] font-semibold text-[#8be0bd]">Clean safety record</div>
-                    <p className="text-[12px] text-slate-400 mt-1 max-w-xs">
-                      No wall trauma, buckling, or distal embolization alerts were recorded.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
-                    {metrics.warnings.map((w) => {
-                      const tone =
-                        w.severity === 'critical'
-                          ? 'border-[#cf4a4a]/50 bg-[#2a1517] text-[#f0a8a8]'
-                          : w.severity === 'warning'
-                            ? 'border-[#d99b26]/50 bg-[#2a2010] text-[#ecc67a]'
-                            : 'border-[#324156] bg-[#161d29] text-slate-300';
-                      return (
-                        <div key={w.id} className={`px-2.5 py-1.5 rounded-md border text-[11.5px] flex items-start gap-2 ${tone}`}>
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono text-[10.5px] font-semibold">{w.code}</span>
-                              <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
-                                T+{formatTime(w.timestampSec)}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 leading-snug">{w.message}</div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )
-              ) : rightTab === 'ghost' ? (
-                <div className="flex-1 flex flex-col justify-between gap-2">
-                  <svg
-                    viewBox={`0 0 ${ghostChart.W} ${ghostChart.H}`}
-                    className="w-full h-[185px] rounded-md bg-[#090c10] border border-[#252f3f]"
-                  >
-                    {/* Horizontal grid lines */}
-                    {[5, 10, 15].map((n) => (
-                      <line
-                        key={n}
-                        x1={ghostChart.padL}
-                        y1={ghostChart.yForce(n)}
-                        x2={ghostChart.W - ghostChart.padR}
-                        y2={ghostChart.yForce(n)}
-                        stroke={n === 15 ? 'rgba(207,74,74,0.35)' : '#1c2533'}
-                        strokeWidth="1"
-                        strokeDasharray={n === 15 ? '3,3' : undefined}
-                      />
-                    ))}
-
-                    {/* Attending Optimal Ghost Band (1.2-6.2 N) */}
-                    <polygon
-                      points={ghostChart.bandPolygon}
-                      fill="rgba(16, 185, 129, 0.16)"
-                      stroke="rgba(16, 185, 129, 0.45)"
-                      strokeWidth="1"
-                    />
-
-                    {/* Milestone vertical ticks along X-axis */}
-                    {ghostChart.milestones.map((m, idx) => (
-                      <line
-                        key={`${m.code}-${idx}`}
-                        x1={m.x}
-                        y1={ghostChart.H - ghostChart.padB - 6}
-                        x2={m.x}
-                        y2={ghostChart.H - ghostChart.padB}
-                        stroke="#d99b26"
-                        strokeWidth="1.4"
-                      />
-                    ))}
-
-                    {/* Vessel Shift trace (mm, dashed muted cyan) */}
-                    {ghostChart.shiftLine && (
-                      <polyline
-                        points={ghostChart.shiftLine}
-                        fill="none"
-                        stroke="#38bdf8"
-                        strokeOpacity="0.8"
-                        strokeWidth="1.4"
-                        strokeDasharray="4,3"
-                      />
-                    )}
-
-                    {/* Operator Tip Force trace (N, clinical steel-blue) */}
-                    {ghostChart.forceLine && safeReport.timeline.length >= 2 && (
-                      <polyline
-                        points={ghostChart.forceLine}
-                        fill="none"
-                        stroke="#5299d3"
-                        strokeWidth="2"
-                        strokeLinejoin="round"
-                      />
-                    )}
-                    {safeReport.timeline.length < 2 && (
-                      <text
-                        x={ghostChart.W / 2}
-                        y={ghostChart.padT + 42}
-                        textAnchor="middle"
-                        fontSize="10"
-                        fill="#64748b"
-                        fontFamily="ui-sans-serif, system-ui, sans-serif"
-                      >
-                        Navigate in Angio Suite to record live tip-force telemetry
-                      </text>
-                    )}
-
-                    {/* Force spike markers (>12 N amber, >15 N red) */}
-                    {ghostChart.spikes.map((sp, i) => (
-                      <circle
-                        key={i}
-                        cx={sp.x}
-                        cy={sp.y}
-                        r="2.8"
-                        fill={sp.severe ? '#dc2626' : '#d99b26'}
-                      />
-                    ))}
-
-                    {/* Axes labels */}
-                    <text x="4" y={ghostChart.yForce(15) + 3} fontSize="8.5" fill="#94a3b8" fontFamily="monospace">
-                      15N
-                    </text>
-                    <text x="4" y={ghostChart.yForce(5) + 3} fontSize="8.5" fill="#94a3b8" fontFamily="monospace">
-                      5N
-                    </text>
-                    <text
-                      x={ghostChart.W - ghostChart.padR + 4}
-                      y={ghostChart.yShift(4) + 3}
-                      fontSize="8.5"
-                      fill="#38bdf8"
-                      fontFamily="monospace"
-                    >
-                      4mm
-                    </text>
-                    <text
-                      x={ghostChart.padL}
-                      y={ghostChart.H - 6}
-                      fontSize="8.5"
-                      fill="#64748b"
-                      fontFamily="monospace"
-                    >
-                      0s
-                    </text>
-                    <text
-                      x={ghostChart.W - ghostChart.padR - 22}
-                      y={ghostChart.H - 6}
-                      fontSize="8.5"
-                      fill="#64748b"
-                      fontFamily="monospace"
-                    >
-                      {Math.round(ghostChart.maxT)}s
-                    </text>
-                  </svg>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[10.5px] text-slate-400">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-3 h-0.5 bg-[#5299d3]" />
-                      Your Force (N)
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-3 h-0.5 border-t border-dashed border-[#38bdf8]" />
-                      Vessel Shift (mm)
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-3 h-2 rounded-[2px] bg-[#10b981]/30 border border-[#10b981]/60" />
-                      Attending Band (1.2–6.2 N)
-                    </span>
-                  </div>
-                </div>
-              ) : (() => {
-                const cols = Math.max(1, safeSkinDose.cols);
-                const rows = Math.max(1, safeSkinDose.rows);
-                const padL = 30;
-                const padR = 10;
-                const padT = 10;
-                const padB = 22;
-                const W = 380;
-                const H = 175;
-                const plotW = W - padL - padR;
-                const plotH = H - padT - padB;
-                const cellW = plotW / cols;
-                const cellH = plotH / rows;
-                const psd = Math.round(safeSkinDose.peakSkinDoseMgy);
-                let hotIdx = -1;
-                let hotVal = 1;
-                for (let i = 0; i < safeSkinDose.gridMgy.length; i++) {
-                  if (safeSkinDose.gridMgy[i] > hotVal) {
-                    hotVal = safeSkinDose.gridMgy[i];
-                    hotIdx = i;
-                  }
-                }
-                const hotCol = hotIdx >= 0 ? hotIdx % cols : -1;
-                const hotRow = hotIdx >= 0 ? Math.floor(hotIdx / cols) : -1;
-
-                return (
-                  <div className="flex-1 flex flex-col justify-between gap-2">
-                    <svg
-                      viewBox={`0 0 ${W} ${H}`}
-                      className="w-full h-[185px] rounded-md bg-[#090c10] border border-[#252f3f]"
-                    >
-                      {Array.from({ length: rows }).map((_, r) =>
-                        Array.from({ length: cols }).map((__, c) => {
-                          const val = safeSkinDose.gridMgy[r * cols + c] ?? 0;
-                          return (
-                            <rect
-                              key={`${r}-${c}`}
-                              x={padL + c * cellW + 0.6}
-                              y={padT + r * cellH + 0.6}
-                              width={Math.max(1, cellW - 1.2)}
-                              height={Math.max(1, cellH - 1.2)}
-                              rx="1.5"
-                              fill={skinDoseColor(val)}
-                              stroke="#151d29"
-                              strokeWidth="0.6"
-                            />
-                          );
-                        })
-                      )}
-                      {hotIdx >= 0 && (
-                        <circle
-                          cx={padL + (hotCol + 0.5) * cellW}
-                          cy={padT + (hotRow + 0.5) * cellH}
-                          r={Math.min(cellW, cellH) * 0.42}
-                          fill="none"
-                          stroke="#f8fafc"
-                          strokeWidth="1.4"
-                        />
-                      )}
-                      {/* Axis ticks */}
-                      <text x={padL - 4} y={padT + 8} textAnchor="end" fontSize="8" fill="#64748b" fontFamily="monospace">
-                        +45°
-                      </text>
-                      <text x={padL - 4} y={padT + plotH * 0.5 + 3} textAnchor="end" fontSize="8" fill="#64748b" fontFamily="monospace">
-                        0°
-                      </text>
-                      <text x={padL - 4} y={padT + plotH} textAnchor="end" fontSize="8" fill="#64748b" fontFamily="monospace">
-                        −45°
-                      </text>
-                      <text x={padL} y={H - 6} textAnchor="start" fontSize="8" fill="#64748b" fontFamily="monospace">
-                        RAO 135°
-                      </text>
-                      <text x={padL + plotW * 0.5} y={H - 6} textAnchor="middle" fontSize="8" fill="#94a3b8" fontFamily="monospace">
-                        AP 0°
-                      </text>
-                      <text x={padL + plotW} y={H - 6} textAnchor="end" fontSize="8" fill="#64748b" fontFamily="monospace">
-                        LAO 135°
-                      </text>
-                    </svg>
-
-                    <div className="space-y-1 px-0.5 text-[10.5px]">
-                      <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
-                        <span
-                          className={
-                            psd >= 2000
-                              ? 'text-[#fca5a5] font-semibold'
-                              : psd >= 800
-                                ? 'text-[#f3ca74] font-semibold'
-                                : 'text-[#7ad8b0] font-semibold'
-                          }
-                        >
-                          PSD {psd} mGy / 2000 mGy
-                        </span>
-                        <span className="text-slate-400">
-                          Hotspot:{' '}
-                          <span className="text-slate-200">
-                            {psd > 0
-                              ? formatCranialAngle(
-                                  safeSkinDose.hotspotLaoRaoDeg,
-                                  safeSkinDose.hotspotCranCaudDeg
-                                )
-                              : 'None'}
-                          </span>
-                        </span>
-                      </div>
-                      <div className="text-slate-400 leading-snug truncate" title={safeSkinDose.alaraAdvice ?? undefined}>
-                        {safeSkinDose.alaraAdvice ??
-                          'ALARA skin entrance dose well below 2 Gy threshold — maintain collimation & angle spreading.'}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="px-4 py-2.5 border-t border-[#252f3f] flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button type="button" onClick={onBackToStudio} className="hosp-btn h-8 px-2.5 text-[11.5px]">
-              Back to Case Prep
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopySummary()}
-              title="Copy structured procedure note to clipboard"
-              className={`hosp-btn h-8 px-2 text-[11.5px] ${copied ? 'hosp-btn-ok' : ''}`}
-            >
-              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => exportProcedureReportHtml(clinicalCase, metrics, safeReport)}
-              title="Open printable clinical procedure note with Baseline/Control DSA images"
-              className="hosp-btn h-8 px-2 text-[11.5px]"
-            >
-              <FileDown className="w-3.5 h-3.5 text-slate-400" />
-              <span>Export PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadDicomSrJson(clinicalCase, metrics, safeReport)}
-              title="Download structured DICOM-SR telemetry JSON"
-              className="hosp-btn h-8 px-2 text-[11.5px]"
-            >
-              <FileJson className="w-3.5 h-3.5 text-slate-400" />
-              <span>JSON</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setDynaCtOpen(true)}
-              title="Inspect Table-Side syngo DynaCT cone-beam CT hemorrhage check"
-              className="hosp-btn h-8 px-2 text-[11.5px]"
-            >
-              <Scan className="w-3.5 h-3.5 text-[#8cc0ea]" />
-              <span>DynaCT Check</span>
-            </button>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button type="button" onClick={onContinue} className="hosp-btn h-8 px-2.5 text-[11.5px]">
-              Continue Practicing
-            </button>
-            <button type="button" onClick={onRetry} className="hosp-btn h-8 px-2.5 text-[11.5px]">
-              Retry Case
-            </button>
-            {hasNextCase && (
-              <button type="button" onClick={onNextCase} className="hosp-btn hosp-btn-primary h-8 px-3 text-[11.5px]">
-                <span>Next Case</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+            {copied ? 'Copied' : 'Export'}
+            {copied ? null : (
+              <ChevronUp className={cx('h-4 w-4 text-ink-3', exportOpen && 'rotate-180')} />
             )}
-          </div>
+          </Button>
+          {exportOpen ? (
+            <div role="menu" className="nv-popover nv-rise absolute bottom-full left-0 z-10 mb-2 w-60 p-1">
+              <button
+                type="button"
+                role="menuitem"
+                className={menuItem}
+                title="Copy a short text summary to the clipboard"
+                onClick={() => {
+                  setExportOpen(false);
+                  void handleCopySummary();
+                }}
+              >
+                <Copy className="h-4 w-4 text-ink-3" />
+                Copy summary
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={menuItem}
+                title="Open a printable report with the before and after angiograms"
+                onClick={() => {
+                  setExportOpen(false);
+                  exportProcedureReportHtml(clinicalCase, metrics, safeReport);
+                }}
+              >
+                <FileDown className="h-4 w-4 text-ink-3" />
+                Save as PDF
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={menuItem}
+                title="Download every measurement as a structured file (DICOM-SR style JSON)"
+                onClick={() => {
+                  setExportOpen(false);
+                  downloadDicomSrJson(clinicalCase, metrics, safeReport);
+                }}
+              >
+                <FileJson className="h-4 w-4 text-ink-3" />
+                Download data (JSON)
+              </button>
+              <div className="nv-divider my-1" />
+              <button
+                type="button"
+                role="menuitem"
+                className={menuItem}
+                title="Cone-beam CT (DynaCT) to look for bleeding in the brain"
+                onClick={() => {
+                  setExportOpen(false);
+                  setDynaCtOpen(true);
+                }}
+              >
+                <ScanLine className="h-4 w-4 text-ink-3" />
+                CT check for bleeding
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
+      <div className="flex items-center gap-2">
+        <Button variant="ghost" onClick={onContinue} title="Close Results and carry on with this case">
+          Keep practising
+        </Button>
+        {nextIsPrimary ? (
+          <>
+            <Button onClick={onRetry} icon={<RotateCcw className="h-4 w-4" />}>
+              Try again
+            </Button>
+            <Button variant="primary" onClick={onNextCase}>
+              Next case
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          </>
+        ) : (
+          <>
+            {hasNextCase ? <Button onClick={onNextCase}>Next case</Button> : null}
+            <Button variant="primary" onClick={onRetry} icon={<RotateCcw className="h-4 w-4" />}>
+              Try again
+            </Button>
+          </>
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      <Dialog
+        open={open}
+        onClose={onContinue}
+        title="Results"
+        widthClass="max-w-3xl"
+        closeOnEscape={false}
+        subtitle={
+          <span className="inline-flex items-center gap-2">
+            <span
+              title={`${clinicalCase.occlusionLabel} · NIHSS ${clinicalCase.nihss}${
+                clinicalCase.archType === 'Custom' ? '' : ` · ${clinicalCase.archType} arch`
+              }`}
+            >
+              {caseName} · {clinicalCase.patientAge} {clinicalCase.patientSex}
+            </span>
+            {safeReport.examModeUsed ? (
+              <Chip tone="warn" title="Done without hints">
+                Exam
+              </Chip>
+            ) : null}
+          </span>
+        }
+        footer={footer}
+      >
+        <div ref={bodyRef} className="flex flex-col gap-4">
+          {/* Verdict */}
+          <section className="flex items-center gap-8">
+            <div className="min-w-0 flex-1">
+              <h3 className="nv-display m-0">{outcome.plain}</h3>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Chip
+                  tone={tone}
+                  title={mticiMeaning}
+                  icon={
+                    outcome.success ? <Check className="h-3.5 w-3.5" /> : <X className="h-3.5 w-3.5" />
+                  }
+                >
+                  mTICI {metrics.mticiGrade}
+                </Chip>
+                <span className="text-13 text-ink-2" title={outcome.detail}>
+                  {outcome.clinical}
+                </span>
+              </div>
+              <div className="mt-4 text-13 text-ink-2">
+                <span className="font-medium text-ink-1">{reperfusion}%</span> of the blocked territory is
+                flowing again
+              </div>
+              <div
+                className={cx(
+                  'mt-2 h-1.5 overflow-hidden rounded-full',
+                  tone === 'accent' ? 'bg-accent/15' : tone === 'warn' ? 'bg-warn/15' : 'bg-danger/15'
+                )}
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={reperfusion}
+              >
+                <div
+                  className={cx(
+                    'h-full rounded-full',
+                    tone === 'accent' ? 'bg-accent' : tone === 'warn' ? 'bg-warn' : 'bg-danger'
+                  )}
+                  style={{ width: `${reperfusion}%` }}
+                />
+              </div>
+              {!metrics.controlDsaPerformed ? (
+                <p className="m-0 mt-3 flex items-center gap-2 text-13 text-ink-2">
+                  <TriangleAlert className="h-4 w-4 shrink-0 text-warn" />
+                  No final angiogram was taken, so the result is unconfirmed.
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex w-[148px] shrink-0 flex-col items-center text-center" title={breakdown.grade}>
+              <div className="relative h-[104px] w-[104px]">
+                <svg viewBox="0 0 104 104" className="h-full w-full -rotate-90" aria-hidden="true">
+                  <circle cx="52" cy="52" r={ringRadius} fill="none" strokeWidth="8" className="stroke-surface-3" />
+                  {score > 0 ? (
+                    <circle
+                      cx="52"
+                      cy="52"
+                      r={ringRadius}
+                      fill="none"
+                      strokeWidth="8"
+                      strokeLinecap="round"
+                      className="stroke-accent"
+                      strokeDasharray={ringLength}
+                      strokeDashoffset={ringLength * (1 - score / 100)}
+                    />
+                  ) : null}
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="text-28 font-semibold text-ink-1">{score}</span>
+                  <span className="-mt-1 text-12 text-ink-3">/ 100</span>
+                </div>
+              </div>
+              <div className="mt-2 text-13 font-medium text-ink-1">{grade.plain}</div>
+              <div className="text-12 text-ink-3">Score · grade {grade.letter}</div>
+            </div>
+          </section>
+
+          {/* One takeaway */}
+          <section className="rounded-panel bg-accent/10 p-4">
+            <div className="text-12 font-medium text-accent">{tip.heading}</div>
+            <p className="m-0 mt-1 text-14 text-ink-1">{tip.text}</p>
+          </section>
+
+          {/* Five numbers */}
+          <section className="grid grid-cols-5 gap-2">
+            {numbers.map((n) => (
+              <div key={n.label} className="rounded-control bg-surface-2 px-3 py-2.5" title={n.title}>
+                <div className="text-12 text-ink-3">{n.label}</div>
+                <div className="mt-0.5 text-20 font-semibold text-ink-1">
+                  {n.value}
+                  {n.unit ? <span className="ml-1 text-13 font-normal text-ink-2">{n.unit}</span> : null}
+                </div>
+              </div>
+            ))}
+          </section>
+
+          {/* Details on demand */}
+          <section>
+            <div className="flex items-center justify-between gap-3">
+              <Segmented<DetailTab>
+                ariaLabel="Result details"
+                value={tab}
+                onChange={setTab}
+                options={[
+                  { value: 'benchmarks', label: 'Benchmarks' },
+                  { value: 'events', label: 'What happened', title: 'Everything the simulator flagged, in order' },
+                  { value: 'force', label: 'Force trace', title: 'How hard you pushed, moment by moment' },
+                  { value: 'skin', label: 'Skin dose', title: 'Where the X-ray dose landed on the skin' },
+                ]}
+              />
+              <span className="text-12 text-ink-3">{detailMeta}</span>
+            </div>
+            <div className="mt-3 h-[204px]">
+              {tab === 'benchmarks' ? (
+                <BenchmarkList rows={rows} />
+              ) : tab === 'events' ? (
+                <EventList warnings={metrics.warnings} />
+              ) : tab === 'force' ? (
+                <ForceTrace timeline={safeReport.timeline} elapsedSec={metrics.procedureElapsedSec} />
+              ) : (
+                <SkinDosePanel skinDose={safeSkinDose} />
+              )}
+            </div>
+          </section>
+        </div>
+      </Dialog>
 
       <DynaCtModal
         open={dynaCtOpen}
@@ -822,6 +1219,6 @@ export const MetricsModal: React.FC<MetricsModalProps> = ({
         contrastUsedMl={metrics.contrastUsedMl}
         onClose={() => setDynaCtOpen(false)}
       />
-    </div>
+    </>
   );
 };

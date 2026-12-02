@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Usb, X } from 'lucide-react';
 import type { ClinicalCase, ProcedureReportData, SimulationState } from './types/simulation';
 import { getBuiltInCases } from './data/cases';
 import { createInitialSimulationState } from './engine/metricsEngine';
@@ -15,54 +14,40 @@ import {
   type DiyRigPacket,
   type WebSerialRigHandle,
 } from './engine/webSerialRig';
+import { setPrefs } from './state/prefs';
+import type { SystemInfo, UsbRigInfo } from './components/procedureTypes';
 import { HeaderBar, type AppStage } from './components/HeaderBar';
+import { HelpDialog } from './components/HelpDialog';
 import { CaseStudio } from './components/CaseStudio';
 import { AngioSuite } from './components/AngioSuite';
 import { MetricsModal } from './components/MetricsModal';
 
-const SHORTCUT_ITEMS: Array<{ keys: string; action: string }> = [
-  { keys: 'W / S · ↑ / ↓', action: 'Advance / retract active device (Shift = fine)' },
-  { keys: 'A / D · ← / →', action: 'Torque wire J-tip or 6F 35° aspiration bevel' },
-  { keys: '1 – 5', action: 'Select: 1 BGC · 2 Asp · 3 Micro · 4 Wire · 5 Stent' },
-  { keys: 'Space (hold)', action: 'Live Fluoroscopy foot pedal (release for LIH)' },
-  { keys: 'C (hold)', action: 'Inject iodine contrast through active catheter' },
-  { keys: 'X  ·  R', action: 'X: DSA Cine · R: Angle-tracking 3D Roadmap' },
-  { keys: 'B  ·  V  ·  U', action: 'B: BGC balloon · V: Vacuum · U: Deploy stent' },
-  { keys: 'Shift + V', action: 'Toggle Static vs Cyclic 2 Hz aspiration' },
-  { keys: 'Shift + U', action: 'Toggle Active Push-and-Fluff stent flare (+35%)' },
-  { keys: 'Mouse · ? / H', action: 'Drag: C-arm · Shift+drag: pan · Wheel: FOV' },
-];
-
-/** Backend capability readout (WASM 1D+3D Micro-CFD + GPU Polychromatic Angio) shown in Controls & Guide. */
-function useSystemInfo(): { physics: string; gpu: string } {
-  const [info, setInfo] = useState({ physics: 'Starting…', gpu: 'Detecting…' });
+/** Which engines are running, in plain words. Shown under More → Settings on the procedure screen. */
+function useSystemInfo(): SystemInfo {
+  const [info, setInfo] = useState<SystemInfo>({ physics: 'Starting…', gpu: 'Checking…' });
   useEffect(() => {
     let cancelled = false;
-    const resolveGpu = () =>
-      isGpuAngioActive()
-        ? 'GPU (WebGL2 Polychromatic)'
-        : isWebGlDrrActive()
-          ? 'GPU (WebGL2)'
-          : 'CPU';
-    void initPhysicsWasm().finally(() => {
-      if (!cancelled) {
-        setInfo((prev) => ({
-          ...prev,
-          physics: isPhysicsWasmReady() ? 'WASM (1D + 3D Micro-CFD)' : 'JavaScript',
-        }));
-      }
+    let physicsSettled = false;
+    const read = (): SystemInfo => ({
+      physics: isPhysicsWasmReady()
+        ? 'Fast (WebAssembly)'
+        : physicsSettled
+          ? 'Standard (JavaScript)'
+          : 'Starting…',
+      gpu:
+        isGpuAngioActive() || isWebGlDrrActive()
+          ? 'Graphics card (WebGL 2)'
+          : 'Processor (no graphics acceleration)',
     });
     const poll = () => {
       if (cancelled) return;
-      setInfo((prev) => ({
-        physics: isPhysicsWasmReady()
-          ? 'WASM (1D + 3D Micro-CFD)'
-          : prev.physics === 'Starting…'
-            ? prev.physics
-            : 'JavaScript',
-        gpu: resolveGpu(),
-      }));
+      const next = read();
+      setInfo((prev) => (prev.physics === next.physics && prev.gpu === next.gpu ? prev : next));
     };
+    void initPhysicsWasm().finally(() => {
+      physicsSettled = true;
+      poll();
+    });
     const t = window.setInterval(poll, 1500);
     poll();
     return () => {
@@ -71,6 +56,18 @@ function useSystemInfo(): { physics: string; gpu: string } {
     };
   }, []);
   return info;
+}
+
+/** True when the keystroke is going into a field the user is typing in. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag !== 'INPUT') return false;
+  // Sliders, checkboxes and buttons do not take text, so shortcuts stay live on them.
+  const type = (target as HTMLInputElement).type;
+  return !['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'color'].includes(type);
 }
 
 export default function App() {
@@ -96,10 +93,15 @@ export default function App() {
   );
 
   const [showDebriefModal, setShowDebriefModal] = useState(false);
-  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  // True when the current procedure was launched with "Watch demo"
+  const [launchDemo, setLaunchDemo] = useState(false);
   const systemInfo = useSystemInfo();
 
-  // Procedural WebAudio cath-lab soundscape (strictly user-unlocked, defaults to muted)
+  const openHelp = useCallback(() => setHelpOpen(true), []);
+  const closeHelp = useCallback(() => setHelpOpen(false), []);
+
+  // Procedural WebAudio soundscape of the angio room (strictly user-unlocked, defaults to muted)
   const audioEngine = useMemo(() => createCathLabAudio(), []);
   const [audioEnabled, setAudioEnabled] = useState(false);
 
@@ -109,7 +111,7 @@ export default function App() {
     };
   }, [audioEngine]);
 
-  // Smoothly quiet continuous fluoro/pump hum whenever leaving the Angio Suite for Case Studio
+  // Smoothly quiet the continuous X-ray / pump hum whenever leaving the procedure for Cases
   const simStateRef = useRef(simState);
   simStateRef.current = simState;
   useEffect(() => {
@@ -231,27 +233,57 @@ export default function App() {
     }
   }, []);
 
-  // Global keyboard shortcut: `?` or `H` toggles Quick Controls modal (in Studio) and `Esc` closes modals
+  const usbRig = useMemo<UsbRigInfo>(
+    () => ({
+      supported: webSerialSupported,
+      connected: rigConnected,
+      connecting: rigConnecting,
+      portLabel: rigPortLabel,
+      error: rigError,
+      onToggle: () => void handleToggleUsbRig(),
+    }),
+    [webSerialSupported, rigConnected, rigConnecting, rigPortLabel, rigError, handleToggleUsbRig]
+  );
+
+  // Help is one surface for the whole app. This listener is registered once, in the capture phase,
+  // so it runs before the procedure screen's own key handling and before any dialog's Escape handler.
+  const helpOpenRef = useRef(helpOpen);
+  helpOpenRef.current = helpOpen;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+      const isHelpKey =
+        !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === '?' || e.key.toLowerCase() === 'h');
+
+      if (helpOpenRef.current) {
+        if (e.key === 'Escape' || isHelpKey) {
+          e.preventDefault();
+          if (!e.repeat) setHelpOpen(false);
+        }
+        // While help is on top, keys must not drive the devices or close whatever is underneath.
+        // (Key releases still get through, so nothing stays "held".)
+        e.stopImmediatePropagation();
         return;
       }
-      if (e.key === 'Escape') {
-        if (showHelpModal) setShowHelpModal(false);
-        else if (showDebriefModal) setShowDebriefModal(false);
-        return;
-      }
-      if (stage === 'studio' && (e.key === '?' || (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey))) {
+
+      if (isHelpKey && !isTypingTarget(e.target)) {
         e.preventDefault();
-        setShowHelpModal((v) => !v);
+        e.stopImmediatePropagation();
+        if (!e.repeat) setHelpOpen(true);
       }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+
+  // Esc closes Results (unless something on top of it, such as the CT check, already took the key)
+  useEffect(() => {
+    if (!showDebriefModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isTypingTarget(e.target)) setShowDebriefModal(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stage, showHelpModal, showDebriefModal]);
+  }, [showDebriefModal]);
 
   const activateCase = useCallback(
     (found: ClinicalCase) => {
@@ -338,7 +370,11 @@ export default function App() {
   );
 
   const handleLaunchAngioSuite = useCallback(
-    (configuredCase: ClinicalCase, examMode = false) => {
+    (configuredCase: ClinicalCase, examMode = false, options?: { demo?: boolean }) => {
+      setPrefs({ welcomed: true });
+      // The demo never runs in exam mode
+      const demo = Boolean(options?.demo) && !examMode;
+      setLaunchDemo(demo);
       setActiveCase(configuredCase);
       const initial = createInitialSimulationState(configuredCase);
       setSimState({
@@ -346,6 +382,11 @@ export default function App() {
         examMode,
         show3DOverlayOnFluoro: examMode ? false : initial.show3DOverlayOnFluoro,
         proctorEnabled: examMode ? false : initial.proctorEnabled,
+        // "Watch demo": the procedure opens with the demo already running. The procedure screen
+        // also gets `startWithDemo`, but switching it on after mounting can lose a race with the
+        // first physics frame, so the state it mounts with already says so.
+        autopilotActive: demo,
+        autopilotPhase: demo ? 'Starting Autonomous Thrombectomy Demo...' : initial.autopilotPhase,
       });
       resetProcedureReport(examMode);
       setShowDebriefModal(false);
@@ -364,7 +405,7 @@ export default function App() {
         ...prev,
         examMode: nextExam,
         autopilotActive: nextExam ? false : prev.autopilotActive,
-        autopilotPhase: nextExam ? 'Blind Exam Mode' : prev.autopilotPhase,
+        autopilotPhase: nextExam ? 'Exam mode' : prev.autopilotPhase,
         show3DOverlayOnFluoro: nextExam ? false : prev.show3DOverlayOnFluoro,
         proctorEnabled: nextExam ? false : prev.proctorEnabled,
       };
@@ -381,8 +422,15 @@ export default function App() {
       proctorEnabled: keepExam ? false : initial.proctorEnabled,
     });
     resetProcedureReport(keepExam);
+    setLaunchDemo(false);
     setShowDebriefModal(false);
   }, [activeCase, resetProcedureReport]);
+
+  const handleExitToCases = useCallback(() => {
+    setShowDebriefModal(false);
+    setLaunchDemo(false);
+    setStage('studio');
+  }, []);
 
   const activeCaseIndex = allCases.findIndex((c) => c.id === activeCase.id);
   const hasNextCase = allCases.length > 1;
@@ -401,51 +449,53 @@ export default function App() {
       proctorEnabled: keepExam ? false : initial.proctorEnabled,
     });
     resetProcedureReport(keepExam);
+    setLaunchDemo(false);
     setShowDebriefModal(false);
     setStage('angio');
   }, [allCases, activeCaseIndex, resetProcedureReport]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#090c10] text-slate-100 overflow-hidden">
-      <HeaderBar
-        stage={stage}
-        onChangeStage={setStage}
-        activeCase={activeCase}
-        simState={simState}
-        audioEnabled={audioEnabled}
-        onToggleAudio={handleToggleAudio}
-        onOpenHelp={() => setShowHelpModal(true)}
-        onOpenDebrief={handleOpenDebrief}
-      />
-
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink-1">
       {stage === 'studio' ? (
-        <CaseStudio
-          cases={allCases}
-          realSummaries={REAL_CASE_SUMMARIES}
-          loadingCaseId={loadingCaseId}
-          loadError={realLoadError}
-          activeCase={activeCase}
-          onSelectCase={handleSelectCase}
-          onImportCustomCase={handleImportCustomCase}
-          onLaunchAngioSuite={handleLaunchAngioSuite}
-        />
+        <>
+          <HeaderBar onOpenHelp={openHelp} />
+          <CaseStudio
+            cases={allCases}
+            realSummaries={REAL_CASE_SUMMARIES}
+            loadingCaseId={loadingCaseId}
+            loadError={realLoadError}
+            activeCase={activeCase}
+            onSelectCase={handleSelectCase}
+            onImportCustomCase={handleImportCustomCase}
+            onLaunchAngioSuite={handleLaunchAngioSuite}
+            onOpenHelp={openHelp}
+          />
+        </>
       ) : (
-        <AngioSuite
-          clinicalCase={activeCase}
-          simState={simState}
-          onSimStateChange={setSimState}
-          onResetCase={handleResetCase}
-          onOpenDebrief={handleOpenDebrief}
-          onOpenHelp={() => setShowHelpModal(true)}
-          rigPacketListenerRef={rigPacketListenerRef}
-          audioEngine={audioEngine}
-          onToggleExamMode={handleToggleExamMode}
-          onTimelineSample={handleTimelineSample}
-          onDsaKeyframeCaptured={handleDsaKeyframeCaptured}
-        />
+        <main className="flex min-h-0 flex-1 flex-col">
+          <AngioSuite
+            clinicalCase={activeCase}
+            simState={simState}
+            onSimStateChange={setSimState}
+            onResetCase={handleResetCase}
+            onOpenDebrief={handleOpenDebrief}
+            onOpenHelp={openHelp}
+            onExitToCases={handleExitToCases}
+            startWithDemo={launchDemo}
+            audioEnabled={audioEnabled}
+            onToggleAudio={handleToggleAudio}
+            usbRig={usbRig}
+            systemInfo={systemInfo}
+            rigPacketListenerRef={rigPacketListenerRef}
+            audioEngine={audioEngine}
+            onToggleExamMode={handleToggleExamMode}
+            onTimelineSample={handleTimelineSample}
+            onDsaKeyframeCaptured={handleDsaKeyframeCaptured}
+          />
+        </main>
       )}
 
-      {/* Clinical Proficiency & Case Debrief Modal */}
+      {/* Results */}
       <MetricsModal
         open={showDebriefModal}
         clinicalCase={activeCase}
@@ -457,159 +507,11 @@ export default function App() {
         onContinue={() => setShowDebriefModal(false)}
         onRetry={handleResetCase}
         onNextCase={handleNextCase}
-        onBackToStudio={() => {
-          setShowDebriefModal(false);
-          setStage('studio');
-        }}
+        onBackToStudio={handleExitToCases}
       />
 
-      {/* Zero-scroll Unified Controls & Guide Modal */}
-      {showHelpModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3"
-          onClick={() => setShowHelpModal(false)}
-        >
-          <div
-            className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-lg bg-[#11161f] border border-[#324156] shadow-[0_20px_60px_rgba(0,0,0,0.7)] overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-2.5 border-b border-[#252f3f] flex items-center justify-between shrink-0">
-              <div>
-                <h2 className="text-[14.5px] font-semibold text-slate-50 leading-tight">
-                  Controls &amp; Clinical Workflow Guide
-                </h2>
-                <p className="text-[11px] text-slate-400">
-                  Press <kbd className="font-mono text-slate-300">?</kbd> or{' '}
-                  <kbd className="font-mono text-slate-300">Esc</kbd> anytime to close
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowHelpModal(false)}
-                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-[#1b2230]"
-                title="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 space-y-3 overflow-y-auto">
-              {/* Compact 2-Column Keyboard & Mouse Controls */}
-              <div>
-                <div className="hosp-zone-label mb-1.5">Keyboard &amp; Mouse</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {SHORTCUT_ITEMS.map((item) => (
-                    <div
-                      key={item.keys}
-                      className="flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-md bg-[#0e131a] border border-[#252f3f]"
-                    >
-                      <kbd className="px-1.5 py-0.5 rounded bg-[#19212e] border border-[#324156] text-[10.5px] font-mono font-semibold text-[#8cc0ea] shrink-0">
-                        {item.keys}
-                      </kbd>
-                      <span className="text-[11.5px] text-slate-300 text-right leading-tight">
-                        {item.action}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Concise 2-Column Clinical Techniques */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="rounded-md bg-[#0e131a] border border-[#252f3f] p-2.5">
-                  <div className="text-[12.5px] font-semibold text-slate-100 mb-1">
-                    Stentriever (Solumbra) Workflow
-                  </div>
-                  <ol className="text-[11.5px] text-slate-300 space-y-0.5 list-decimal list-inside leading-snug">
-                    <li>Run Baseline DSA (X) and capture Roadmap (R).</li>
-                    <li>Steer 0.014″ wire (4) across clot with A/D torque.</li>
-                    <li>Track Microcatheter (3) distal to the thrombus.</li>
-                    <li>Advance 6F Aspiration (2) up to proximal clot face.</li>
-                    <li>Deploy Stent (U), wait for integration, then inflate BGC (B), start Vacuum (V), and pull slowly (S).</li>
-                  </ol>
-                </div>
-                <div className="rounded-md bg-[#0e131a] border border-[#252f3f] p-2.5">
-                  <div className="text-[12.5px] font-semibold text-slate-100 mb-1">
-                    ADAPT Direct Aspiration &amp; Safety
-                  </div>
-                  <ul className="text-[11.5px] text-slate-300 space-y-0.5 list-disc list-inside leading-snug">
-                    <li>Track 6F Aspiration (2) within 2–6 mm and align its 35° bevel (A/D) to the clot face.</li>
-                    <li>Engage Vacuum (V); switch to <strong>Cyclic 2Hz (Shift+V)</strong> if a firm clot stalls at the rim.</li>
-                    <li>Inflate BGC Balloon (B) before retrieval to prevent distal emboli and limit M1 perforator shift.</li>
-                    <li>Use <strong>Replay DSA</strong> to scrub phases, view <strong>iFlow</strong> perfusion, or set an arterial Roadmap.</li>
-                    <li>Click <strong>Auto Demo</strong> anytime to watch a full procedure; any key takes over immediately.</li>
-                  </ul>
-                </div>
-              </div>
-
-              {/* Bottom System & Hardware Strip */}
-              <div className="rounded-md bg-[#0e131a] border border-[#252f3f] px-3 py-2">
-                <div className="hosp-zone-label mb-1.5">System &amp; Hardware</div>
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11.5px]">
-                  <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
-                    <span>
-                      <span className="text-slate-500 mr-1">Physics:</span>
-                      <span className="font-mono text-slate-200">{systemInfo.physics}</span>
-                    </span>
-                    <span>
-                      <span className="text-slate-500 mr-1">X-ray:</span>
-                      <span className="font-mono text-slate-200">{systemInfo.gpu}</span>
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <Usb className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="text-slate-300">DIY Hardware Rig</span>
-                    {rigConnected && rigPortLabel && (
-                      <span className="font-mono text-[10.5px] text-[#4ec99a]">· {rigPortLabel}</span>
-                    )}
-                    {webSerialSupported ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleUsbRig()}
-                        disabled={rigConnecting}
-                        className={`hosp-btn h-7 px-2.5 text-[11px] shrink-0 ${
-                          rigConnected ? 'hosp-btn-ok' : ''
-                        }`}
-                      >
-                        {rigConnecting
-                          ? 'Connecting…'
-                          : rigConnected
-                            ? 'Disconnect'
-                            : 'Connect USB Rig'}
-                      </button>
-                    ) : (
-                      <span className="text-[10.5px] font-mono text-slate-500">
-                        Chrome / Edge USB WebSerial ready
-                      </span>
-                    )}
-                  </div>
-                </div>
-                {rigError && <div className="mt-1 text-[11px] text-[#f0a8a8]">{rigError}</div>}
-              </div>
-            </div>
-
-            <div className="px-4 py-2 border-t border-[#252f3f] flex items-center justify-between gap-2 shrink-0">
-              <a
-                href="./docs/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hosp-btn h-8 px-3 text-[12px] inline-flex items-center gap-1.5 text-slate-200 hover:text-white"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-[#5aa8ff]" />
-                Full Illustrated User Manual ↗
-              </a>
-              <button
-                type="button"
-                onClick={() => setShowHelpModal(false)}
-                className="hosp-btn hosp-btn-primary h-8 px-4 text-[12.5px]"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* The one help surface, on top of everything else */}
+      <HelpDialog open={helpOpen} onClose={closeHelp} />
     </div>
   );
 }

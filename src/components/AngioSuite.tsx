@@ -1,21 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+/**
+ * The procedure screen.
+ *
+ * Top to bottom: a quiet top bar (case, phase progress, three stats, Help / More / Finish),
+ * the monitor bay (X-ray and 3D image wells), the replay bar (only while reviewing a recorded
+ * angiogram), the guidance bar (`CoachBar`: the one place that says what to do next) and the
+ * dock (`VistControlDeck`). Everything that is not a core control lives in the More panel,
+ * a right-hand drawer over the bay.
+ *
+ * This component owns the simulation loop: the requestAnimationFrame physics loop below runs
+ * entirely on refs, so it must stay mounted for the whole procedure.
+ */
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  AlertTriangle,
-  Bot,
+  ArrowLeft,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  EyeOff,
-  Film,
-  Info,
-  Keyboard,
-  ListChecks,
+  Droplets,
   Pause,
   Play,
-  Route,
-  ShieldAlert,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
@@ -42,29 +47,49 @@ import {
   type SimulationInputs,
 } from '../engine/catheterPhysics';
 import type { CathLabAudioController } from '../engine/cathLabAudio';
+import { FINE_CONTROL_SCALE, computeCoach, gentleZones } from '../engine/coach';
 import { captureRoadmapMask } from '../engine/hemodynamics';
-import { computeOptimalWorkingAngle } from '../engine/preOpPlanner';
+import { computeOptimalWorkingAngle, computePreOpAnatomySummary } from '../engine/preOpPlanner';
 import { accumulateSkinDose } from '../engine/skinDoseTracker';
 import {
   stepAutopilotThrombectomy,
   triggerComplicationDrill,
 } from '../engine/thrombectomyEngine';
 import type { DiyRigPacket } from '../engine/webSerialRig';
+import { PROCEDURE_PHASES, caseDisplayName, formatClock } from '../data/glossary';
+import { usePrefs } from '../state/prefs';
+import { CoachBar } from './CoachBar';
+import { DynaCtModal } from './DynaCtModal';
 import { FluoroscopyViewport } from './FluoroscopyViewport';
+import { MorePanel, type DsaToolsPatch } from './MorePanel';
 import { VascularTwin3D } from './VascularTwin3D';
 import { VistControlDeck } from './VistControlDeck';
-import { CArmPanel, type DsaToolsPatch } from './CArmPanel';
-import { DynaCtModal } from './DynaCtModal';
-
-export type MonitorLayout = 'biplane' | 'biplane-3d' | 'single-3d';
+import type {
+  CoachActionId,
+  CoachState,
+  MoreTab,
+  SuiteLayout,
+  SystemInfo,
+  UsbRigInfo,
+} from './procedureTypes';
+import { Button, Chip, IconButton, cx } from './ui';
 
 export interface AngioSuiteProps {
   clinicalCase: ClinicalCase;
   simState: SimulationState;
   onSimStateChange: (next: SimulationState) => void;
   onResetCase: () => void;
+  /** Opens Results. */
   onOpenDebrief: () => void;
   onOpenHelp?: () => void;
+  /** Back to the Cases screen (also closes Results). */
+  onExitToCases: () => void;
+  /** Start the demo as soon as the screen opens ("Watch demo" on the Cases screen). */
+  startWithDemo?: boolean;
+  audioEnabled: boolean;
+  onToggleAudio: () => void;
+  usbRig?: UsbRigInfo;
+  systemInfo?: SystemInfo;
   rigPacketListenerRef?: React.MutableRefObject<((pkt: DiyRigPacket) => void) | null>;
   audioEngine?: CathLabAudioController | null;
   onToggleExamMode?: () => void;
@@ -80,12 +105,23 @@ const KEY_TO_DEVICE: Record<string, DeviceId> = {
   '5': 'stentriever',
 };
 
-const CINE_PHASE_COLOR: Record<DsaCineFrameMeta['phase'], string> = {
-  mask: '#475569',
-  arterial: '#5299d3',
-  capillary: '#648ba8',
-  venous: '#6f7fbf',
+/** Monitor grid per layout. `minmax(0, …)` keeps a canvas from forcing its column wider. */
+const BAY_GRID: Record<SuiteLayout, string> = {
+  'single-3d': 'grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]',
+  biplane: 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]',
+  'biplane-3d': 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)]',
 };
+
+/** Plain words for the phases of a recorded angiogram. */
+const REPLAY_PHASE_WORD: Record<DsaCineFrameMeta['phase'], string> = {
+  mask: 'before contrast',
+  arterial: 'arterial',
+  capillary: 'capillary',
+  venous: 'venous',
+};
+
+/** Colours of the two measuring points on the colour flow map (the X-ray draws the same rings). */
+const ROI_COLOR = { roi1: '#f5b544', roi2: '#7cb8f2' } as const;
 
 export const AngioSuite: React.FC<AngioSuiteProps> = ({
   clinicalCase,
@@ -94,17 +130,21 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
   onResetCase,
   onOpenDebrief,
   onOpenHelp,
+  onExitToCases,
+  startWithDemo,
+  audioEnabled,
+  onToggleAudio,
+  usbRig,
+  systemInfo,
   rigPacketListenerRef,
   audioEngine,
   onToggleExamMode,
   onTimelineSample,
   onDsaKeyframeCaptured,
 }) => {
-  const [layout, setLayout] = useState<MonitorLayout>('biplane-3d');
-  const [showCArmRays, setShowCArmRays] = useState<boolean>(true);
-  const [proctorOpen, setProctorOpen] = useState<boolean>(false);
-  const [controlsOpen, setControlsOpen] = useState<boolean>(false);
-  const [cArmOpen, setCArmOpen] = useState<boolean>(false);
+  const [prefs, updatePrefs] = usePrefs();
+  const [moreOpen, setMoreOpen] = useState<boolean>(false);
+  const [moreTab, setMoreTab] = useState<MoreTab>('view');
   const [dynaCtOpen, setDynaCtOpen] = useState<boolean>(false);
   const [contrastRateMlPerSec, setContrastRateMlPerSec] = useState<number>(5);
 
@@ -118,7 +158,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
 
   const isExam = Boolean(simState.examMode);
 
-  // Siemens Pilot DSA Cine Review + syngo iFlow state (progressively disclosed only after a DSA run)
+  // Replay of the last recorded angiogram + colour flow map (only offered after an angiogram)
   const [cineRunId, setCineRunId] = useState<number>(0);
   const [cineFrames, setCineFrames] = useState<DsaCineFrameMeta[]>([]);
   const [cineReplayIndex, setCineReplayIndex] = useState<number | null>(null);
@@ -132,12 +172,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
   const cineReplayIndexRef = useRef<number | null>(null);
   cineReplayIndexRef.current = cineReplayIndex;
 
-  // Close Proctor drawer automatically when entering Blind Exam Mode
-  useEffect(() => {
-    if (isExam) setProctorOpen(false);
-  }, [isExam]);
-
-  // Live clinical safety/milestone alert banner (auto-dismissed after 6 seconds)
+  // The newest engine warning / milestone, shown in the guidance bar for 6 seconds
   const [activeAlert, setActiveAlert] = useState<SafetyWarning | null>(null);
   const seenWarningIdsRef = useRef<Set<string>>(new Set());
   const alertTimerRef = useRef<number | null>(null);
@@ -172,6 +207,8 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
   // Live continuous operator inputs (keyboard + tactile deck buttons + optional WebSerial hardware rig)
   const keysRef = useRef<Set<string>>(new Set());
   const deckAdvanceSpeedRef = useRef<number>(0);
+  /** What the dock's Advance / Retract control asked for, before any gentle-zone slowing. */
+  const deckRawAdvanceRef = useRef<number>(0);
   const deckTorqueSpeedRef = useRef<number>(0);
   const deckInjectingRef = useRef<boolean>(false);
   const deckPedalRef = useRef<boolean>(false);
@@ -206,6 +243,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
   useEffect(() => {
     keysRef.current.clear();
     deckAdvanceSpeedRef.current = 0;
+    deckRawAdvanceRef.current = 0;
     deckTorqueSpeedRef.current = 0;
     deckInjectingRef.current = false;
     deckPedalRef.current = false;
@@ -230,7 +268,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
     dismissAlert();
   }, [clinicalCase.id, dismissAlert]);
 
-  // Surface new engine safety warnings and milestone notices in the docked guidance strip
+  // Surface new engine safety warnings and milestone notices in the guidance bar
   useEffect(() => {
     const warnings = simState.metrics.warnings;
     if (warnings.length === 0) {
@@ -362,7 +400,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
 
   const handleTriggerDrill = useCallback(
     (kind: 'vasospasm' | 'perforation') => {
-      setCArmOpen(false);
+      setMoreOpen(false);
       exitCineReview();
       mutateState((s) => triggerComplicationDrill(s, clinicalCaseRef.current.graph, kind), true);
     },
@@ -371,7 +409,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
 
   const handleStart3draSpin = useCallback(() => {
     if (spinRef.current !== null) return;
-    setCArmOpen(false);
+    setMoreOpen(false);
     exitCineReview();
     const cur = simStateRef.current;
     const targetAngles = computeOptimalWorkingAngle(clinicalCaseRef.current.graph, cur.thrombus);
@@ -397,7 +435,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
 
   const handleStartDynaCtSpin = useCallback(() => {
     if (spinRef.current !== null) return;
-    setCArmOpen(false);
+    setMoreOpen(false);
     exitCineReview();
     const cur = simStateRef.current;
     spinRef.current = {
@@ -508,7 +546,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
       arterialFrames.length > 0
         ? arterialFrames[Math.floor(arterialFrames.length * 0.6)].index
         : 0;
-    setCArmOpen(false);
+    setMoreOpen(false);
     setCinePlaying(false);
     setCineReplayIndex(Math.min(cineFrames.length - 1, Math.max(0, startIdx)));
   }, [cineFrames]);
@@ -537,7 +575,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
   const handleResetAll = useCallback(() => {
     spinRef.current = null;
     setDynaCtOpen(false);
-    setCArmOpen(false);
+    setMoreOpen(false);
     setCinePlaying(false);
     setCineReplayIndex(null);
     setCineFrames([]);
@@ -551,34 +589,101 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
     onResetCase();
   }, [dismissAlert, onResetCase]);
 
-  /** Case Flow pills jump to the recommended imaging mode / device for each procedural stage. */
-  const handleFlowStage = useCallback(
-    (stageIdx: number) => {
-      exitCineReview();
-      if (stageIdx === 0 || stageIdx === 4) {
-        handleSetFluoroMode('dsa', true);
-      } else if (stageIdx === 1) {
-        handleCaptureRoadmap();
-      } else if (stageIdx === 2) {
-        mutateState((s) => setActiveDevice(s, 'microwire'), true);
-      } else if (stageIdx === 3) {
-        mutateState((s) => setActiveDevice(s, 'stentriever'), true);
+  /** Start or stop the demo. The demo never runs in exam mode. */
+  const handleToggleAutopilot = useCallback(() => {
+    const starting = !simStateRef.current.autopilotActive;
+    if (starting && simStateRef.current.examMode) return;
+    exitCineReview();
+    // Starting from the More panel: get the panel out of the way so the demo can be watched.
+    if (starting) setMoreOpen(false);
+    mutateState(
+      (s) => ({
+        ...s,
+        autopilotActive: starting,
+        autopilotPhase: starting ? 'Starting Autonomous Thrombectomy Demo...' : 'Manual Control',
+      }),
+      false
+    );
+  }, [exitCineReview, mutateState]);
+
+  // "Watch demo" on the Cases screen: start the demo as soon as the procedure opens.
+  // (Sets the flag rather than toggling it, so a repeated effect run cannot switch it off again.)
+  useEffect(() => {
+    if (!startWithDemo) return;
+    const cur = simStateRef.current;
+    if (cur.examMode || cur.autopilotActive) return;
+    mutateState(
+      (s) => ({
+        ...s,
+        autopilotActive: true,
+        autopilotPhase: 'Starting Autonomous Thrombectomy Demo...',
+      }),
+      false
+    );
+  }, [startWithDemo, mutateState]);
+
+  /** The executor for the guidance bar's one-click actions: each calls the existing handler. */
+  const handleCoachAction = useCallback(
+    (id: CoachActionId) => {
+      const cur = simStateRef.current;
+      if (id.startsWith('select:')) {
+        handleSelectDevice(id.slice('select:'.length) as DeviceId);
+        return;
+      }
+      switch (id) {
+        case 'run_angiogram':
+          // Always starts a fresh run (the X key toggles; this must never switch one off).
+          handleSetFluoroMode('dsa', true);
+          break;
+        case 'capture_roadmap':
+          // Always ends with a captured roadmap (the R key toggles it off again).
+          handleCaptureRoadmap();
+          break;
+        case 'deploy_stent':
+          handleDeployStentriever(cur.coaxial.stentrieverDeployed > 0.5 ? 0 : 1);
+          break;
+        case 'start_suction':
+          if (!cur.coaxial.aspirationPumpOn) handleToggleAspirationPump();
+          break;
+        case 'switch_suction_pulsed':
+          if ((cur.coaxial.aspirationMode ?? 'static') !== 'cyclic') handleToggleAspirationMode();
+          break;
+        case 'inflate_balloon':
+          if (!cur.coaxial.bgcBalloonInflated) handleToggleBgcBalloon();
+          break;
+        case 'deflate_balloon':
+          if (cur.coaxial.bgcBalloonInflated) handleToggleBgcBalloon();
+          break;
+        case 'give_verapamil':
+          handleInfuseVerapamil();
+          break;
+        case 'run_ct_check':
+          handleStartDynaCtSpin();
+          break;
+        case 'open_results':
+          onOpenDebrief();
+          break;
+        case 'stop_demo':
+          if (cur.autopilotActive) handleToggleAutopilot();
+          break;
+        default:
+          break;
       }
     },
-    [exitCineReview, handleCaptureRoadmap, handleSetFluoroMode, mutateState]
+    [
+      handleCaptureRoadmap,
+      handleDeployStentriever,
+      handleInfuseVerapamil,
+      handleSelectDevice,
+      handleSetFluoroMode,
+      handleStartDynaCtSpin,
+      handleToggleAspirationMode,
+      handleToggleAspirationPump,
+      handleToggleBgcBalloon,
+      handleToggleAutopilot,
+      onOpenDebrief,
+    ]
   );
-
-  const handleToggleAutopilot = useCallback(() => {
-    exitCineReview();
-    mutateState((s) => {
-      const nextActive = !s.autopilotActive;
-      return {
-        ...s,
-        autopilotActive: nextActive,
-        autopilotPhase: nextActive ? 'Starting Autonomous Thrombectomy Demo...' : 'Manual Control',
-      };
-    }, false);
-  }, [exitCineReview, mutateState]);
 
   // Register optional Chrome WebSerial DIY Hardware Rig packet handler
   useEffect(() => {
@@ -631,7 +736,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
     handleToggleBgcBalloon,
   ]);
 
-  // Global Cath Lab Keyboard Shortcuts
+  // Global keyboard shortcuts (help, ? and H, belongs to App)
   useEffect(() => {
     const isTypingElement = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false;
@@ -654,7 +759,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
         e.preventDefault();
       }
 
-      // Pressing Space, W, S, X, or Esc exits Cine Review cleanly back to live fluoroscopy
+      // Space, W, S, X or Esc leave the replay and go back to the live X-ray
       if (
         cineReplayIndexRef.current !== null &&
         (e.code === 'Space' ||
@@ -728,17 +833,12 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
       } else if (keyLower === 'u') {
         const deployed = simStateRef.current.coaxial.stentrieverDeployed;
         handleDeployStentriever(deployed > 0.5 ? 0 : 1);
-      } else if (e.key === '?' || (keyLower === 'h' && !e.ctrlKey && !e.metaKey)) {
-        e.preventDefault();
-        setControlsOpen((v) => {
-          const next = !v;
-          if (next) setProctorOpen(false);
-          return next;
-        });
+      } else if (keyLower === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        setMoreOpen((v) => !v);
+      } else if (keyLower === 'p' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        handleToggleAutopilot();
       } else if (e.key === 'Escape') {
-        setCArmOpen(false);
-        setControlsOpen(false);
-        setProctorOpen(false);
+        setMoreOpen(false);
         exitCineReview();
       }
     };
@@ -751,6 +851,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
     const onBlur = () => {
       keysRef.current.clear();
       deckAdvanceSpeedRef.current = 0;
+      deckRawAdvanceRef.current = 0;
       deckTorqueSpeedRef.current = 0;
       deckInjectingRef.current = false;
       deckPedalRef.current = false;
@@ -772,6 +873,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
     handleSetFluoroMode,
     handleToggleAspirationMode,
     handleToggleAspirationPump,
+    handleToggleAutopilot,
     handleToggleBgcBalloon,
     handleTogglePushFluff,
     mutateState,
@@ -1068,77 +1170,9 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
   }, []);
 
   const proctorSteps = simState.metrics.proctorSteps;
-  const completedSteps = proctorSteps.filter((s) => s.completed).length;
-  const totalSteps = proctorSteps.length;
-  const allStepsComplete = totalSteps > 0 && completedSteps === totalSteps;
-  const activeProctorIdx = useMemo(() => {
-    const idx = proctorSteps.findIndex((s) => s.active && !s.completed);
-    if (idx >= 0) return idx;
-    return proctorSteps.findIndex((s) => !s.completed);
-  }, [proctorSteps]);
-  const activeProctorStep = activeProctorIdx >= 0 ? proctorSteps[activeProctorIdx] : null;
+  const metrics = simState.metrics;
 
-  const isPositiveMilestone =
-    activeAlert !== null &&
-    activeAlert.severity === 'info' &&
-    (activeAlert.code === 'CLOT_INTEGRATED' ||
-      activeAlert.code === 'CLOT_EXTRACTED' ||
-      activeAlert.code === 'ADAPT_CORKED' ||
-      activeAlert.code === 'PUSH_AND_FLUFF' ||
-      activeAlert.code === 'CYCLIC_ASPIRATION' ||
-      activeAlert.code === 'VERAPAMIL_INFUSED' ||
-      activeAlert.code === 'VASOSPASM_RESOLVED' ||
-      activeAlert.code === 'PERFORATION_SEALED' ||
-      activeAlert.code === 'THREE_DRA_COMPLETE');
-  const isCautionAlert =
-    activeAlert !== null &&
-    (activeAlert.severity === 'warning' ||
-      activeAlert.code === 'RIM_LOCKED' ||
-      activeAlert.code === 'OPHTHALMIC_LEDGE' ||
-      activeAlert.code === 'VASOSPASM');
-
-  const perfState = simState.perforation;
-  const spasmState = simState.vasospasm;
-  const unsealedPerf = Boolean(perfState?.active && !perfState.sealed);
-  const sealedPerfNeedsDynaCt = Boolean(
-    perfState?.active && perfState.sealed && !simState.dynaCt?.completed
-  );
-  const activeSpasm = Boolean(spasmState?.active && spasmState.severity >= 0.08);
-  const ledgeSnagged = Boolean(simState.coaxial.ophthalmicLedgeSnagged);
-
-  // Case Flow strip: group the proctor steps into 5 clinical phases
-  const FLOW_STAGES = [
-    { label: 'Baseline DSA', from: 0, to: 0 },
-    { label: 'Roadmap', from: 1, to: 1 },
-    { label: 'Navigate', from: 2, to: 4 },
-    { label: 'Retrieve', from: 5, to: 6 },
-    { label: 'Control DSA', from: 7, to: 7 },
-  ];
-  const stageDone = FLOW_STAGES.map(
-    (st) =>
-      proctorSteps.length > st.to &&
-      proctorSteps.slice(st.from, st.to + 1).every((p) => p.completed)
-  );
-  const currentStage = Math.max(0, stageDone.findIndex((d) => !d));
-  const activeStageIdx = stageDone.every(Boolean) ? FLOW_STAGES.length - 1 : currentStage;
-
-  const stripBtn = (active: boolean) =>
-    `hosp-btn h-7 px-2 2xl:px-2.5 text-[11.5px] 2xl:text-[12px] shrink-0 ${active ? 'hosp-btn-active' : ''}`;
-
-  const layoutOptions: Array<{ id: MonitorLayout; label: string }> = [
-    { id: 'biplane', label: 'Biplane' },
-    { id: 'biplane-3d', label: 'Biplane + 3D' },
-    { id: 'single-3d', label: 'Plane A + 3D' },
-  ];
-
-  const effectiveLayout: MonitorLayout = isExam ? 'biplane' : layout;
-
-  const gridCols =
-    effectiveLayout === 'biplane'
-      ? 'md:grid-cols-2'
-      : effectiveLayout === 'biplane-3d'
-        ? 'md:grid-cols-[1fr_1fr_0.72fr]'
-        : 'md:grid-cols-[1.3fr_1fr]';
+  const effectiveLayout: SuiteLayout = isExam ? 'biplane' : prefs.layout;
 
   const canReplayCine = cineFrames.length >= 3 && !simState.autopilotActive;
   const inCineReview = cineReplayIndex !== null && cineFrames.length > 0;
@@ -1146,493 +1180,221 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
     ? Math.min(cineFrames.length - 1, Math.max(0, cineReplayIndex))
     : 0;
   const activeCineFrame = inCineReview ? cineFrames[clampedCineIdx] : null;
-  const showIflowCard =
-    inCineReview &&
-    iflowActive &&
-    iflowSummary !== null &&
-    !iflowCardHidden &&
-    !controlsOpen &&
-    !proctorOpen;
+  const showIflowCard = inCineReview && iflowActive && iflowSummary !== null && !iflowCardHidden;
 
-  // Contextual 1-click bedside action in the Guidance Strip
-  const guidanceCta = useMemo(() => {
-    if (allStepsComplete) {
-      return {
-        label: 'View Case Debrief',
-        onClick: onOpenDebrief,
-        tone: 'emerald' as const,
-      };
-    }
-    if (simState.thrombus.status === 'extracted' && !simState.metrics.controlDsaPerformed) {
-      return {
-        label: 'Run Control DSA',
-        onClick: () => handleSetFluoroMode('dsa', true),
-        tone: 'blue' as const,
-      };
-    }
-    if (activeProctorIdx === 0) {
-      return {
-        label: 'Run Baseline DSA',
-        onClick: () => handleSetFluoroMode('dsa', true),
-        tone: 'blue' as const,
-      };
-    }
-    if (activeProctorIdx === 1) {
-      return {
-        label: 'Capture Roadmap',
-        onClick: handleCaptureRoadmap,
-        tone: 'blue' as const,
-      };
-    }
-    return null;
-  }, [
-    allStepsComplete,
-    activeProctorIdx,
-    simState.thrombus.status,
-    simState.metrics.controlDsaPerformed,
-    onOpenDebrief,
-    handleSetFluoroMode,
-    handleCaptureRoadmap,
-  ]);
+  /* ---- The coach: the one "what do I do now" message ---- */
+  const recommendedStrategy = useMemo(
+    () => computePreOpAnatomySummary(clinicalCase).recommendedStrategy,
+    [clinicalCase]
+  );
+  const coach = useMemo(
+    () =>
+      computeCoach({
+        simState,
+        clinicalCase,
+        recommendedStrategy,
+        replayActive: inCineReview,
+        notice: activeAlert,
+      }),
+    [simState, clinicalCase, recommendedStrategy, inCineReview, activeAlert]
+  );
+  const coachRef = useRef<CoachState>(coach);
+  coachRef.current = coach;
 
-  // Subtle phase gradient stops for the cine scrubber track
-  const cinePhaseTrackBackground = useMemo(() => {
-    if (cineFrames.length < 2) return '#222d3f';
-    const denom = cineFrames.length - 1;
-    const stops = cineFrames.map((f, i) => {
-      const pct = ((i / denom) * 100).toFixed(1);
-      return `${CINE_PHASE_COLOR[f.phase]} ${pct}%`;
-    });
-    return `linear-gradient(90deg, ${stops.join(', ')})`;
-  }, [cineFrames]);
+  const handleCoachBarAction = useCallback(
+    (id: CoachActionId) => {
+      // Acting on a notice answers it: let the next instruction show straight away.
+      if (coachRef.current.dismissible) dismissAlert();
+      handleCoachAction(id);
+    },
+    [dismissAlert, handleCoachAction]
+  );
+
+  /* ---- On-screen Advance / Retract: slowed where only a gentle move is safe ---- */
+  // The dock buttons cannot be combined with Shift, so where the coach says "hold Shift"
+  // (pulling a gripped clot, crossing a firm clot) they move at the fine-control speed.
+  // Precision controls bring their own speed lever, so nothing is slowed for them.
+  const gentle = gentleZones(simState, clinicalCase);
+  const slowAdvance = gentle.advance && !prefs.precisionControls;
+  const slowRetract = gentle.retract && !prefs.precisionControls;
+  const slowRef = useRef({ advance: slowAdvance, retract: slowRetract });
+  slowRef.current = { advance: slowAdvance, retract: slowRetract };
+
+  const applyDeckAdvanceSpeed = useCallback((rawSpeed: number) => {
+    deckRawAdvanceRef.current = rawSpeed;
+    const slow = rawSpeed > 0 ? slowRef.current.advance : rawSpeed < 0 ? slowRef.current.retract : false;
+    deckAdvanceSpeedRef.current = slow ? rawSpeed * FINE_CONTROL_SCALE : rawSpeed;
+  }, []);
+
+  // A button that is being held follows the zone as the device moves into or out of it.
+  useEffect(() => {
+    if (deckRawAdvanceRef.current !== 0) applyDeckAdvanceSpeed(deckRawAdvanceRef.current);
+  }, [slowAdvance, slowRetract, applyDeckAdvanceSpeed]);
+
+  /* ---- Top bar: always one line. Measure, then show as much as fits. ---- */
+  const topBarRef = useRef<HTMLDivElement | null>(null);
+  const topLeftRef = useRef<HTMLDivElement | null>(null);
+  const topStatsRef = useRef<HTMLDivElement | null>(null);
+  const topActionsRef = useRef<HTMLDivElement | null>(null);
+  const statsWidthRef = useRef<number>(264);
+  const [topFit, setTopFit] = useState<{ phases: PhaseDisplay; stats: boolean }>({
+    phases: 'current',
+    stats: true,
+  });
+
+  const measureTopBar = useCallback(() => {
+    const bar = topBarRef.current;
+    const left = topLeftRef.current;
+    const actions = topActionsRef.current;
+    if (!bar || !left || !actions) return;
+    const statsEl = topStatsRef.current;
+    if (statsEl && statsEl.offsetWidth > 0) statsWidthRef.current = statsEl.offsetWidth;
+    const free =
+      bar.clientWidth - TOP_BAR_PADDING_PX - left.offsetWidth - actions.offsetWidth - 2 * TOP_BAR_GAP_PX;
+    const freeWithStats = free - statsWidthRef.current - TOP_BAR_GAP_PX;
+    const phasesFor = (w: number): PhaseDisplay =>
+      w >= PHASES_FULL_PX ? 'full' : w >= PHASES_CURRENT_PX ? 'current' : 'dots';
+    const next =
+      freeWithStats >= PHASES_DOTS_PX
+        ? { phases: phasesFor(freeWithStats), stats: true }
+        : { phases: phasesFor(free), stats: false };
+    setTopFit((prev) => (prev.phases === next.phases && prev.stats === next.stats ? prev : next));
+  }, []);
+
+  useLayoutEffect(() => {
+    measureTopBar();
+    const observer = new ResizeObserver(measureTopBar);
+    for (const el of [topBarRef.current, topLeftRef.current, topStatsRef.current, topActionsRef.current]) {
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [measureTopBar]);
+
+  const perforation = simState.perforation;
+  const bleeding = Boolean(perforation?.active && !perforation.sealed);
+  const modeChip = simState.autopilotActive
+    ? { tone: 'accent' as const, label: 'Demo', title: 'The demo is performing the procedure. Press any control to take over.' }
+    : isExam
+      ? { tone: 'warn' as const, label: 'Exam', title: 'Exam mode: no hints. You are scored.' }
+      : { tone: 'neutral' as const, label: 'Guided', title: 'Guided mode: the guidance bar shows each next step.' };
+
+  const stats: Array<{ label: string; value: string; title: string }> = [
+    { label: 'Time', value: formatClock(metrics.procedureElapsedSec), title: 'Procedure time' },
+    { label: 'X-ray', value: formatClock(metrics.fluoroTimeSec), title: 'X-ray time (fluoroscopy time)' },
+    {
+      label: 'Contrast',
+      value: `${Math.round(metrics.contrastUsedMl)} mL`,
+      title: 'Contrast used (iodinated contrast volume)',
+    },
+  ];
+
+  const stepReplay = (delta: number) => {
+    setCinePlaying(false);
+    setCineReplayIndex((i) =>
+      i === null ? 0 : (i + delta + cineFrames.length) % Math.max(1, cineFrames.length)
+    );
+  };
 
   return (
-    <div className="relative flex-1 min-h-0 flex flex-col bg-[#090c10] overflow-hidden">
-      {/* Case Flow strip (36px) — connected Siemens procedural step bar (or clean Blind Exam bar) */}
-      <div className="h-9 shrink-0 px-2.5 bg-[#0e131a] border-b border-[#252f3f] flex items-center justify-between gap-2 select-none">
-        {isExam ? (
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1.5 px-2 h-6 rounded-full bg-[#241b0b] border border-[#d99b26]/65 text-[#f3ca74] text-[11px] font-mono font-semibold uppercase tracking-wider shrink-0">
-              <EyeOff className="w-3 h-3" />
-              Blind Exam
-            </span>
-            <span className="text-[12px] text-slate-300 font-medium truncate">
-              Pure biplane fluoroscopy · 3D Twin, Proctor, Guidance &amp; live mTICI hidden until Debrief
-            </span>
-          </div>
-        ) : (
-          <div className="flex items-center min-w-0">
-            <span className="hidden 2xl:inline text-[10px] font-semibold uppercase tracking-wider text-slate-500 mr-2 shrink-0">
-              Case flow
-            </span>
-            {FLOW_STAGES.map((st, idx) => {
-              const done = stageDone[idx];
-              const active = idx === activeStageIdx && !allStepsComplete;
-              return (
-                <React.Fragment key={st.label}>
-                  <button
-                    type="button"
-                    onClick={() => handleFlowStage(idx)}
-                    title={`Set up imaging for: ${st.label}`}
-                    className={`h-7 px-2 2xl:px-2.5 rounded-full border text-[11.5px] 2xl:text-[12px] font-semibold whitespace-nowrap flex items-center gap-1.5 transition-colors shrink-0 ${
-                      active
-                        ? 'bg-[#1d3a56] border-[#2f6ea8] text-slate-50'
-                        : done
-                          ? 'bg-[#10281f] border-[#2d936c]/60 text-[#7ad8b0]'
-                          : 'bg-[#131a25] border-[#263142] text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {done ? (
-                      <Check className="w-3 h-3" />
-                    ) : (
-                      <span className="font-mono text-[10.5px] opacity-75">{idx + 1}</span>
-                    )}
-                    <span>{st.label}</span>
-                  </button>
-                  {idx < FLOW_STAGES.length - 1 && (
-                    <span
-                      aria-hidden="true"
-                      className={`w-2 2xl:w-3 h-px shrink-0 transition-colors ${
-                        done ? 'bg-[#2d936c]/75' : 'bg-[#263142]'
-                      }`}
-                    />
-                  )}
-                </React.Fragment>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          {!isExam && (
-            <div className="hidden md:flex items-center bg-[#0c1017] border border-[#252f3f] rounded-md p-0.5 shrink-0">
-              {layoutOptions.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setLayout(opt.id)}
-                  className={`px-2 h-6 rounded-[4px] text-[11.5px] font-semibold whitespace-nowrap transition-colors ${
-                    layout === opt.id
-                      ? 'bg-[#2f6ea8] text-white'
-                      : 'text-slate-400 hover:text-slate-100'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {canReplayCine && (
-            <button
-              type="button"
-              onClick={handleOpenCineReview}
-              title="Scrub last captured DSA Cine run frame by frame"
-              className={stripBtn(inCineReview)}
-            >
-              <Film className="w-3.5 h-3.5 text-[#8cc0ea]" />
-              <span>
-                Replay DSA{' '}
-                <span className="font-mono text-[11px] opacity-80">({cineFrames.length})</span>
-              </span>
-            </button>
-          )}
-
-          {!isExam && (
-            <button
-              type="button"
-              onClick={handleToggleAutopilot}
-              title={simState.autopilotActive ? simState.autopilotPhase : 'Watch a complete procedure'}
-              className={stripBtn(simState.autopilotActive)}
-            >
-              {simState.autopilotActive ? (
-                <>
-                  <Pause className="w-3.5 h-3.5" />
-                  <span>Stop Demo</span>
-                </>
-              ) : (
-                <>
-                  <Bot className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Auto Demo</span>
-                </>
-              )}
-            </button>
-          )}
-
-          {!isExam && (
-            <button
-              type="button"
-              onClick={() =>
-                setProctorOpen((v) => {
-                  const next = !v;
-                  if (next) setControlsOpen(false);
-                  return next;
-                })
-              }
-              className={stripBtn(proctorOpen)}
-            >
-              <ListChecks className="w-3.5 h-3.5" />
-              <span>
-                Proctor{' '}
-                <span className="font-mono tabular-nums">
-                  {completedSteps}/{totalSteps}
-                </span>
-              </span>
-            </button>
-          )}
-
-          {onToggleExamMode && !simState.autopilotActive && (
-            <button
-              type="button"
-              onClick={onToggleExamMode}
-              title={
-                isExam
-                  ? 'Exit Blind Exam Mode and restore 3D Twin, Proctor, Guidance, and live mTICI'
-                  : 'Switch to Fellowship Blind Exam Mode (pure biplane fluoroscopy — hides 3D Twin, Proctor, Guidance & live mTICI)'
-              }
-              className={`hosp-btn h-7 px-2 text-[11.5px] shrink-0 ${
-                isExam
-                  ? 'border-[#d99b26]/70 bg-[#241b0b] text-[#f3ca74] hover:bg-[#2f230e]'
-                  : ''
-              }`}
-            >
-              <EyeOff className="w-3.5 h-3.5" />
-              <span>{isExam ? 'Exit Exam' : 'Exam'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() =>
-              setControlsOpen((v) => {
-                const next = !v;
-                if (next) setProctorOpen(false);
-                return next;
-              })
-            }
-            title="Quick controls cheat sheet (? or H)"
-            className={stripBtn(controlsOpen)}
+    <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
+      {/* ------------------------------------------------------------------ */}
+      {/* 1 · Top bar                                                         */}
+      {/* ------------------------------------------------------------------ */}
+      <header
+        ref={topBarRef}
+        className="flex h-[52px] shrink-0 select-none items-center gap-4 px-3"
+        // Buttons here never keep keyboard focus after a click: Space and Enter belong to the simulator.
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        <div ref={topLeftRef} className="flex shrink-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            className="!px-2.5"
+            icon={<ArrowLeft className="h-4 w-4" aria-hidden="true" />}
+            onClick={onExitToCases}
+            title="Back to the list of cases"
           >
-            <Keyboard className="w-3.5 h-3.5" />
-            <span className="hidden 2xl:inline">Quick Controls</span>
-            <kbd className="px-1 rounded bg-black/30 text-[10.5px] font-mono">?</kbd>
-          </button>
-        </div>
-      </div>
-
-      {/* Docked 28px Hospital Guidance & Status Strip (progressive-disclosure crisis CTAs; hidden in Blind Exam Mode) */}
-      {!isExam && (unsealedPerf && perfState ? (
-        <div
-          role="alert"
-          aria-live="assertive"
-          className="h-7 shrink-0 px-2.5 border-b bg-[#281115] border-[#dc2626]/65 text-[#fca5a5] flex items-center justify-between gap-2 text-[11.5px] select-none"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <ShieldAlert className="w-3.5 h-3.5 text-[#ef4444] shrink-0 animate-alert-blink" />
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#dc2626]/30 text-[#fecaca] shrink-0">
-              Emergency
-            </span>
-            <span className="truncate font-semibold">
-              VESSEL PERFORATION · ICP {Math.round(perfState.icpMmHg)} mmHg —{' '}
-              {simState.coaxial.bgcBalloonInflated
-                ? `BGC tamponade in progress (${Math.round(perfState.tamponadeProgress * 100)}%)`
-                : `Inflate BGC (B) for tamponade (${Math.round(perfState.tamponadeProgress * 100)}%)`}
-            </span>
-          </div>
-          {!simState.coaxial.bgcBalloonInflated ? (
-            <button
-              type="button"
-              onClick={handleToggleBgcBalloon}
-              className="h-5 px-2.5 rounded bg-[#7f1d1d] hover:bg-[#991b1b] border border-[#ef4444] text-white text-[10.5px] font-semibold shrink-0 transition-colors"
-            >
-              Inflate BGC (B)
-            </button>
-          ) : (
-            <span className="font-mono text-[10.5px] tabular-nums px-2 py-0.5 rounded bg-[#36161b] border border-[#ef4444]/50 text-[#fecaca] shrink-0">
-              Tamponade {Math.round(perfState.tamponadeProgress * 100)}%
-            </span>
-          )}
-        </div>
-      ) : sealedPerfNeedsDynaCt ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className="h-7 shrink-0 px-2.5 border-b bg-[#0d2018] border-[#10b981]/55 text-[#86efac] flex items-center justify-between gap-2 text-[11.5px] select-none"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-3.5 h-3.5 text-[#10b981] shrink-0" />
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#10b981]/20 text-[#a7f3d0] shrink-0">
-              Hemostasis
-            </span>
-            <span className="truncate font-medium">
-              Perforation sealed via tamponade — run Table-Side DynaCT to rule out expanding SAH
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={handleStartDynaCtSpin}
-            disabled={(simState.dynaCt?.spinMode ?? 'idle') !== 'idle'}
-            className="h-5 px-2.5 rounded bg-[#143a2b] hover:bg-[#194a36] border border-[#2d936c] text-[#a7f3d0] text-[10.5px] font-semibold shrink-0 transition-colors disabled:opacity-50"
+            Cases
+          </Button>
+          <span
+            className="ml-1 max-w-[280px] truncate text-14 font-medium text-ink-1"
+            title={clinicalCase.occlusionLabel}
           >
-            Table-Side DynaCT
-          </button>
-        </div>
-      ) : activeSpasm && spasmState ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className="h-7 shrink-0 px-2.5 border-b bg-[#221a0c] border-[#d99b26]/55 text-[#f3ca74] flex items-center justify-between gap-2 text-[11.5px] select-none"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-3.5 h-3.5 text-[#d99b26] shrink-0" />
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#d99b26]/20 text-[#fde68a] shrink-0">
-              Vasospasm
-            </span>
-            <span className="truncate font-medium">
-              {spasmState.verapamilActiveSec > 0.1
-                ? `IA Verapamil infusing (${spasmState.segmentName}, −${Math.round(spasmState.severity * 100)}% caliber) — smooth muscle relaxing…`
-                : `Mechanical vasospasm (${spasmState.segmentName}, −${Math.round(spasmState.severity * 100)}% caliber) — infuse IA Verapamil`}
-            </span>
-          </div>
-          {spasmState.verapamilActiveSec <= 0.1 ? (
-            <button
-              type="button"
-              onClick={handleInfuseVerapamil}
-              className="h-5 px-2.5 rounded bg-[#36280d] hover:bg-[#463411] border border-[#d99b26]/75 text-[#fde68a] text-[10.5px] font-semibold shrink-0 transition-colors"
-            >
-              Infuse IA Verapamil
-            </button>
-          ) : (
-            <span className="font-mono text-[10.5px] tabular-nums text-[#a7f3d0] shrink-0">
-              Verapamil {spasmState.verapamilDoseMg} mg active
-            </span>
-          )}
-        </div>
-      ) : ledgeSnagged ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className="h-7 shrink-0 px-2.5 border-b bg-[#221a0c] border-[#d99b26]/50 text-[#f3ca74] flex items-center justify-between gap-2 text-[11.5px] select-none"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-3.5 h-3.5 text-[#d99b26] shrink-0" />
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#d99b26]/20 text-[#fde68a] shrink-0">
-              Ledge
-            </span>
-            <span className="truncate font-medium">
-              6F caught on ophthalmic ledge — advance Microcatheter (3) ahead or align 35° bevel (A/D)
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => handleSelectDevice('microcatheter')}
-            className="h-5 px-2.5 rounded bg-[#36280d] hover:bg-[#463411] border border-[#d99b26]/70 text-[#fde68a] text-[10.5px] font-semibold shrink-0 transition-colors"
-          >
-            Select Micro (3)
-          </button>
-        </div>
-      ) : activeAlert ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`h-7 shrink-0 px-2.5 border-b flex items-center justify-between gap-2 text-[11.5px] select-none transition-colors ${
-            activeAlert.severity === 'critical'
-              ? 'bg-[#241114] border-[#dc2626]/55 text-[#fca5a5]'
-              : isCautionAlert
-                ? 'bg-[#221a0c] border-[#d99b26]/50 text-[#f3ca74]'
-                : isPositiveMilestone
-                  ? 'bg-[#0d2018] border-[#10b981]/50 text-[#86efac]'
-                  : 'bg-[#101c2a] border-[#5299d3]/45 text-[#b6d7f2]'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {activeAlert.severity === 'critical' ? (
-              <ShieldAlert className="w-3.5 h-3.5 text-[#ef4444] shrink-0" />
-            ) : isCautionAlert ? (
-              <AlertTriangle className="w-3.5 h-3.5 text-[#d99b26] shrink-0" />
-            ) : isPositiveMilestone ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#10b981] shrink-0" />
-            ) : (
-              <Info className="w-3.5 h-3.5 text-[#5299d3] shrink-0" />
-            )}
-            <span
-              className={`font-mono text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded shrink-0 ${
-                activeAlert.severity === 'critical'
-                  ? 'bg-[#dc2626]/25 text-[#fecaca]'
-                  : isCautionAlert
-                    ? 'bg-[#d99b26]/20 text-[#fde68a]'
-                    : isPositiveMilestone
-                      ? 'bg-[#10b981]/20 text-[#a7f3d0]'
-                      : 'bg-[#5299d3]/20 text-[#cfe5f8]'
-              }`}
-            >
-              {activeAlert.severity === 'critical'
-                ? 'Alert'
-                : isCautionAlert
-                  ? 'Caution'
-                  : isPositiveMilestone
-                    ? 'Milestone'
-                    : 'Notice'}
-            </span>
-            <span className="truncate font-medium">{activeAlert.message}</span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {activeAlert.code === 'RIM_LOCKED' &&
-              simState.coaxial.aspirationMode !== 'cyclic' && (
-                <button
-                  type="button"
-                  onClick={handleToggleAspirationMode}
-                  className="h-5 px-2 rounded bg-[#36280d] hover:bg-[#463411] border border-[#d99b26]/70 text-[#fde68a] text-[10.5px] font-semibold shrink-0 transition-colors"
-                >
-                  Switch to Cyclic 2Hz
-                </button>
-              )}
-            <button
-              type="button"
-              onClick={dismissAlert}
-              title="Dismiss alert"
-              className="shrink-0 p-0.5 rounded hover:bg-white/10 opacity-75 hover:opacity-100 transition-opacity"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      ) : simState.autopilotActive ? (
-        <div className="h-7 shrink-0 px-2.5 bg-[#0f1722] border-b border-[#253245] flex items-center justify-between gap-3 text-[11.5px] select-none">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#5299d3] shrink-0" />
-            <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#8cc0ea] shrink-0">
-              Auto Demo
-            </span>
-            <span className="text-slate-200 truncate">{simState.autopilotPhase}</span>
-          </div>
-          <span className="text-[11px] text-slate-500 shrink-0 hidden sm:inline">
-            Move any control to take over
+            {caseDisplayName(clinicalCase.occlusionLabel)}
           </span>
+          <span className="whitespace-nowrap text-13 text-ink-3">
+            {clinicalCase.patientAge} {clinicalCase.patientSex}
+          </span>
+          <Chip tone={modeChip.tone} title={modeChip.title} className="ml-1">
+            {modeChip.label}
+          </Chip>
         </div>
-      ) : allStepsComplete ? (
-        <div className="h-7 shrink-0 px-2.5 bg-[#0d1f18] border-b border-[#2d936c]/45 flex items-center justify-between gap-2 text-[11.5px] select-none">
-          <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-3.5 h-3.5 text-[#10b981] shrink-0" />
-            <span className="font-semibold text-[#86efac] shrink-0">Procedure complete</span>
-            <span className="text-slate-300 font-mono tabular-nums truncate">
-              mTICI {simState.metrics.mticiGrade} · {Math.round(simState.metrics.reperfusionPercent)}%
-              reperfused · Score {Math.round(simState.metrics.overallScore)}/100
+
+        <div className="flex min-w-0 flex-1 items-center justify-center">
+          {isExam ? null : <PhaseProgress coach={coach} display={topFit.phases} />}
+        </div>
+
+        <div
+          ref={topStatsRef}
+          className={cx('shrink-0 items-center gap-4 text-12', topFit.stats ? 'flex' : 'hidden')}
+        >
+          {stats.map((stat) => (
+            <span key={stat.label} className="whitespace-nowrap text-ink-3" title={stat.title}>
+              {stat.label} <span className="ml-1 font-medium text-ink-1">{stat.value}</span>
             </span>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenDebrief}
-            className="h-5 px-2.5 rounded bg-[#143a2b] hover:bg-[#194a36] border border-[#2d936c] text-[#a7f3d0] text-[11px] font-semibold shrink-0 transition-colors"
+          ))}
+        </div>
+
+        <div ref={topActionsRef} className="flex shrink-0 items-center gap-1">
+          {bleeding && perforation ? (
+            <Chip
+              tone="danger"
+              className="nv-alarm mr-2"
+              icon={<Droplets className="h-3.5 w-3.5" aria-hidden="true" />}
+              title="The artery is punctured. ICP is the pressure inside the skull, in mmHg."
+            >
+              Bleeding · ICP {Math.round(perforation.icpMmHg)}
+            </Chip>
+          ) : null}
+          <IconButton
+            label={audioEnabled ? 'Sound is on. Click to mute.' : 'Sound is off. Click to turn it on.'}
+            aria-pressed={audioEnabled}
+            onClick={onToggleAudio}
           >
-            View Case Debrief
-          </button>
-        </div>
-      ) : (
-        <div className="h-7 shrink-0 px-2.5 bg-[#0b1017] border-b border-[#222c3b] flex items-center justify-between gap-2 text-[11.5px] select-none">
-          <div className="flex items-center gap-2 min-w-0">
-            {activeProctorStep ? (
-              <>
-                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#16283c] border border-[#2f6ea8]/60 text-[#8cc0ea] shrink-0 tabular-nums">
-                  Step {activeProctorIdx + 1}/{totalSteps}
-                </span>
-                <span className="font-semibold text-slate-200 shrink-0">
-                  {activeProctorStep.title.replace(/^\d+\.\s*/, '')}
-                </span>
-                <span className="text-slate-500 shrink-0">—</span>
-                <span className="text-slate-400 truncate">{activeProctorStep.detail}</span>
-              </>
+            {audioEnabled ? (
+              <Volume2 className="h-4 w-4" aria-hidden="true" />
             ) : (
-              <span className="text-slate-400 truncate">
-                {clinicalCase.title} · {clinicalCase.occlusionLabel}
-              </span>
+              <VolumeX className="h-4 w-4" aria-hidden="true" />
             )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {simState.coaxial.upcomingBifurcation &&
-              simState.coaxial.activeDevice === 'microwire' && (
-                <span className="hidden lg:inline font-mono text-[10.5px] text-[#7ad8b0] bg-[#10281f] border border-[#2d936c]/50 px-1.5 py-0.5 rounded">
-                  Steer → {simState.coaxial.upcomingBifurcation.selectedBranchName} (A/D)
-                </span>
-              )}
-            {guidanceCta && (
-              <button
-                type="button"
-                onClick={guidanceCta.onClick}
-                className="h-5 px-2.5 rounded bg-[#173049] hover:bg-[#1e3e5e] border border-[#2f6ea8] text-[#cfe5f8] text-[11px] font-semibold shrink-0 transition-colors"
-              >
-                {guidanceCta.label}
-              </button>
-            )}
-          </div>
+          </IconButton>
+          <Button variant="ghost" onClick={() => onOpenHelp?.()} title="Controls and shortcuts (?)">
+            Help
+          </Button>
+          <Button
+            variant={moreOpen ? 'on' : 'ghost'}
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((v) => !v)}
+            title="View, imaging, training and settings (M)"
+          >
+            More
+          </Button>
+          <Button
+            className="ml-1"
+            onClick={onOpenDebrief}
+            title="End the procedure and see your results"
+          >
+            Finish
+          </Button>
         </div>
-      ))}
+      </header>
 
-      {/* MONITOR BAY */}
-      <div className="relative flex-1 min-h-0 p-1.5 overflow-hidden">
-        <div className={`w-full h-full grid grid-cols-1 gap-1.5 min-h-0 ${gridCols}`}>
-          <div className="hosp-monitor rounded-md overflow-hidden min-h-0 relative">
+      {/* ------------------------------------------------------------------ */}
+      {/* 2 · Monitor bay (+ the More drawer and the colour-flow chart)       */}
+      {/* ------------------------------------------------------------------ */}
+      <div className="relative min-h-0 flex-1 px-2">
+        <div className={cx('grid h-full min-h-0 gap-2', BAY_GRID[effectiveLayout])}>
+          {/* Frontal is always mounted: it owns the recorded angiogram frames. */}
+          <div className="nv-well min-h-0 min-w-0">
             <FluoroscopyViewport
               planeLabel="PLANE A — FRONTAL"
               clinicalCase={clinicalCase}
@@ -1640,6 +1402,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
               angles={simState.planeA}
               onChangeAngles={(next) => mutateState((s) => ({ ...s, planeA: next }))}
               compact={effectiveLayout !== 'biplane'}
+              detailedHud={prefs.detailedHud}
               cineRunId={cineRunId}
               cineReplayIndex={cineReplayIndex}
               onCineFramesChange={setCineFrames}
@@ -1651,7 +1414,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
           </div>
 
           {effectiveLayout !== 'single-3d' && (
-            <div className="hosp-monitor rounded-md overflow-hidden min-h-0 relative">
+            <div className="nv-well min-h-0 min-w-0">
               <FluoroscopyViewport
                 planeLabel="PLANE B — LATERAL"
                 clinicalCase={clinicalCase}
@@ -1659,6 +1422,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
                 angles={simState.planeB}
                 onChangeAngles={(next) => mutateState((s) => ({ ...s, planeB: next }))}
                 compact={effectiveLayout !== 'biplane'}
+                detailedHud={prefs.detailedHud}
                 cineRunId={cineRunId}
                 cineReplayIndex={cineReplayIndex}
                 iflowActive={inCineReview && iflowActive}
@@ -1667,435 +1431,200 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
           )}
 
           {effectiveLayout !== 'biplane' && (
-            <div className="hosp-monitor rounded-md overflow-hidden min-h-0 relative flex flex-col">
+            <div className="nv-well min-h-0 min-w-0">
               <VascularTwin3D
                 clinicalCase={clinicalCase}
                 simState={simState}
-                showCArmRays={showCArmRays}
-                className="w-full h-full"
+                showCArmRays={prefs.showCArmBeams}
+                showFlow={prefs.showFlow}
+                className="h-full w-full"
               />
             </div>
           )}
         </div>
 
-        {/* Compact Siemens syngo iFlow Time-Density Curve (TDC) Card (non-blocking) */}
-        {showIflowCard && iflowSummary && (() => {
-          const maxT = Math.max(0.5, iflowSummary.maxTimeSec);
-          const padL = 22;
-          const padR = 8;
-          const padT = 8;
-          const padB = 18;
-          const plotW = 248 - padL - padR;
-          const plotH = 92 - padT - padB;
-          const xOf = (t: number) => padL + Math.max(0, Math.min(1, t / maxT)) * plotW;
-          const yOf = (v: number) => padT + (1 - Math.max(0, Math.min(1, v))) * plotH;
-          const toPath = (pts: Array<{ t: number; v: number }>) =>
-            pts
-              .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t).toFixed(1)},${yOf(p.v).toFixed(1)}`)
-              .join(' ');
+        {showIflowCard && iflowSummary ? (
+          <FlowChartCard summary={iflowSummary} onHide={() => setIflowCardHidden(true)} />
+        ) : null}
 
-          const r1 = iflowSummary.roi1;
-          const r2 = iflowSummary.roi2;
-          const cct = iflowSummary.cctSec;
-          const cctDelayed = cct > 4.5;
-
-          return (
-            <div className="absolute top-10 right-3 z-20 w-[276px] rounded-lg bg-[#11161f]/95 backdrop-blur-sm border border-[#324156] shadow-[0_10px_30px_rgba(0,0,0,0.7)] overflow-hidden select-none">
-              <div className="h-8 px-2.5 border-b border-[#252f3f] flex items-center justify-between">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Activity className="w-3.5 h-3.5 text-[#8cc0ea] shrink-0" />
-                  <span className="text-[11.5px] font-semibold text-slate-100 truncate">
-                    syngo iFlow · TDC
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIflowCardHidden(true)}
-                  className="text-slate-400 hover:text-slate-100 text-base leading-none px-1"
-                  title="Hide TDC card (keep iFlow color map)"
-                >
-                  ×
-                </button>
-              </div>
-
-              <div className="p-2.5 space-y-2">
-                <svg
-                  viewBox="0 0 248 92"
-                  className="w-full h-[92px] rounded bg-[#0b0f15] border border-[#222c3b] block"
-                >
-                  {/* Subtle calibration grid */}
-                  <line
-                    x1={padL}
-                    y1={padT + plotH * 0.5}
-                    x2={padL + plotW}
-                    y2={padT + plotH * 0.5}
-                    stroke="#1e2736"
-                    strokeDasharray="2 2"
-                    strokeWidth="0.8"
-                  />
-                  <line
-                    x1={padL}
-                    y1={padT}
-                    x2={padL}
-                    y2={padT + plotH}
-                    stroke="#2a364a"
-                    strokeWidth="1"
-                  />
-                  <line
-                    x1={padL}
-                    y1={padT + plotH}
-                    x2={padL + plotW}
-                    y2={padT + plotH}
-                    stroke="#2a364a"
-                    strokeWidth="1"
-                  />
-                  {/* Y axis labels */}
-                  <text x={padL - 4} y={padT + 4} textAnchor="end" fill="#64748b" fontSize="7.5" fontFamily="ui-monospace, monospace">
-                    1.0
-                  </text>
-                  <text x={padL - 4} y={padT + plotH + 2} textAnchor="end" fill="#64748b" fontSize="7.5" fontFamily="ui-monospace, monospace">
-                    0
-                  </text>
-                  {/* X axis labels */}
-                  <text x={padL} y={88} textAnchor="start" fill="#64748b" fontSize="7.5" fontFamily="ui-monospace, monospace">
-                    0s
-                  </text>
-                  <text x={padL + plotW * 0.5} y={88} textAnchor="middle" fill="#64748b" fontSize="7.5" fontFamily="ui-monospace, monospace">
-                    {(maxT * 0.5).toFixed(1)}s
-                  </text>
-                  <text x={padL + plotW} y={88} textAnchor="end" fill="#64748b" fontSize="7.5" fontFamily="ui-monospace, monospace">
-                    {maxT.toFixed(1)}s
-                  </text>
-
-                  {/* ROI 1 Proximal (amber) */}
-                  {r1.samples.length >= 2 && (
-                    <path
-                      d={toPath(r1.samples)}
-                      fill="none"
-                      stroke="#f59e0b"
-                      strokeWidth="1.75"
-                      strokeLinejoin="round"
-                    />
-                  )}
-                  <line
-                    x1={xOf(r1.ttpSec)}
-                    y1={yOf(r1.peakDensity)}
-                    x2={xOf(r1.ttpSec)}
-                    y2={padT + plotH}
-                    stroke="#f59e0b"
-                    strokeOpacity="0.45"
-                    strokeDasharray="2 2"
-                    strokeWidth="1"
-                  />
-                  <circle cx={xOf(r1.ttpSec)} cy={yOf(r1.peakDensity)} r="2.6" fill="#f59e0b" />
-
-                  {/* ROI 2 Distal (cyan) */}
-                  {r2.samples.length >= 2 && (
-                    <path
-                      d={toPath(r2.samples)}
-                      fill="none"
-                      stroke="#22d3ee"
-                      strokeWidth="1.75"
-                      strokeLinejoin="round"
-                    />
-                  )}
-                  <line
-                    x1={xOf(r2.ttpSec)}
-                    y1={yOf(r2.peakDensity)}
-                    x2={xOf(r2.ttpSec)}
-                    y2={padT + plotH}
-                    stroke="#22d3ee"
-                    strokeOpacity="0.45"
-                    strokeDasharray="2 2"
-                    strokeWidth="1"
-                  />
-                  <circle cx={xOf(r2.ttpSec)} cy={yOf(r2.peakDensity)} r="2.6" fill="#22d3ee" />
-                </svg>
-
-                <div className="flex items-center justify-between gap-1.5 text-[10.5px] font-mono tabular-nums">
-                  <div className="flex items-center gap-1 text-slate-200">
-                    <span className="w-2 h-2 rounded-full bg-[#f59e0b] shrink-0" />
-                    <span className="text-slate-400">R1</span>
-                    <span>{r1.ttpSec.toFixed(1)}s</span>
-                  </div>
-                  <div className="flex items-center gap-1 text-slate-200">
-                    <span className="w-2 h-2 rounded-full bg-[#22d3ee] shrink-0" />
-                    <span className="text-slate-400">R2</span>
-                    <span>{r2.ttpSec.toFixed(1)}s</span>
-                  </div>
-                  <div
-                    className={`px-1.5 py-0.5 rounded border font-semibold ${
-                      cctDelayed
-                        ? 'bg-[#241b0b] border-[#d99b26]/65 text-[#f3ca74]'
-                        : 'bg-[#10281f] border-[#2d936c]/60 text-[#7ad8b0]'
-                    }`}
-                    title="Cerebral Circulation Time (ROI 2 TTP − ROI 1 TTP)"
-                  >
-                    CCT {cct >= 0 ? '' : '−'}
-                    {Math.abs(cct).toFixed(1)}s
-                  </div>
-                </div>
-
-                <div className="text-[10px] text-slate-400 leading-tight">
-                  Click Plane A to reposition ROI 1 (Prox) / ROI 2 (Dist)
-                </div>
-              </div>
-            </div>
-          );
-        })()}
-
-        {/* Quick Controls cheat sheet (non-blocking) */}
-        {controlsOpen && (
-          <div className="absolute top-10 right-3 z-20 w-[320px] max-h-[calc(100%-52px)] flex flex-col rounded-lg bg-[#11161f]/95 backdrop-blur-sm border border-[#324156] shadow-[0_10px_30px_rgba(0,0,0,0.7)] overflow-hidden">
-            <div className="h-9 px-3 border-b border-[#252f3f] flex items-center justify-between shrink-0">
-              <span className="text-[12.5px] font-semibold text-slate-100">Quick Controls</span>
-              <button
-                type="button"
-                onClick={() => setControlsOpen(false)}
-                className="text-slate-400 hover:text-slate-100 text-base leading-none px-1"
-                title="Close (Esc)"
-              >
-                ×
-              </button>
-            </div>
-            <div className="overflow-y-auto p-2.5 space-y-1.5">
-              {[
-                { keys: '1 – 5', desc: 'Select device: BGC · Aspiration · Micro · Wire · Stent' },
-                { keys: 'W / S  ·  ↑ / ↓', desc: 'Advance / retract active device (Shift = fine)' },
-                { keys: 'A / D  ·  ← / →', desc: 'Torque wire J-tip or 6F 35° aspiration bevel' },
-                { keys: 'Space (hold)', desc: 'X-ray pedal · release for Last Image Hold' },
-                { keys: 'C (hold)', desc: 'Inject contrast through the active catheter' },
-                { keys: 'X  ·  R', desc: 'X: DSA run · R: 3D Roadmap (tracks C-arm angles)' },
-                { keys: 'B · V / ⇧V · U / ⇧U', desc: 'B: BGC · V: vacuum (⇧V: 2Hz) · U: stent (⇧U: fluff)' },
-                { keys: 'Mouse on a monitor', desc: 'Drag: C-arm · Shift+drag: pan · Wheel: FOV' },
-              ].map((row) => (
-                <div key={row.keys} className="px-2.5 py-1.5 rounded-md bg-[#0e131a] border border-[#252f3f]">
-                  <div className="font-mono text-[11.5px] font-semibold text-[#8cc0ea]">{row.keys}</div>
-                  <div className="text-[12px] text-slate-300 leading-snug">{row.desc}</div>
-                </div>
-              ))}
-            </div>
-            {onOpenHelp && (
-              <div className="px-3 py-2 border-t border-[#252f3f] flex justify-end shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setControlsOpen(false);
-                    onOpenHelp();
-                  }}
-                  className="text-[12px] font-semibold text-[#8cc0ea] hover:text-white underline underline-offset-2"
-                >
-                  Full guide →
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Guided Proctor */}
-        {proctorOpen && !simState.examMode && (
-          <div className="absolute top-10 right-3 z-20 w-[290px] max-h-[calc(100%-52px)] flex flex-col rounded-lg bg-[#11161f]/95 backdrop-blur-sm border border-[#324156] shadow-[0_10px_30px_rgba(0,0,0,0.7)] overflow-hidden">
-            <div className="h-9 px-3 border-b border-[#252f3f] flex items-center justify-between shrink-0">
-              <span className="text-[12.5px] font-semibold text-slate-100">
-                Guided Proctor{' '}
-                <span className="font-mono text-slate-400 tabular-nums">
-                  {completedSteps}/{totalSteps}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setProctorOpen(false)}
-                className="text-slate-400 hover:text-slate-100 text-base leading-none px-1"
-                title="Close"
-              >
-                ×
-              </button>
-            </div>
-            <div className="overflow-y-auto p-2 space-y-1">
-              {proctorSteps.map((step, idx) => (
-                <div
-                  key={step.id}
-                  className={`px-2.5 py-1.5 rounded-md border flex items-start gap-2 ${
-                    step.completed
-                      ? 'bg-[#10281f] border-[#2d936c]/50'
-                      : step.active
-                        ? 'bg-[#1d3a56] border-[#2f6ea8]'
-                        : 'bg-[#0e131a] border-[#252f3f]'
-                  }`}
-                >
-                  <span
-                    className={`mt-[1px] w-4 h-4 rounded-full shrink-0 flex items-center justify-center text-[10px] font-mono ${
-                      step.completed
-                        ? 'bg-[#2d936c] text-white'
-                        : step.active
-                          ? 'bg-[#5299d3] text-[#0a1118] font-bold'
-                          : 'bg-[#19212e] text-slate-500'
-                    }`}
-                  >
-                    {step.completed ? <Check className="w-2.5 h-2.5" /> : idx + 1}
-                  </span>
-                  <div className="min-w-0 leading-tight">
-                    <div
-                      className={`text-[12px] font-semibold ${
-                        step.completed || step.active ? 'text-slate-100' : 'text-slate-400'
-                      }`}
-                    >
-                      {step.title.replace(/^\d+\.\s*/, '')}
-                    </div>
-                    {step.active && !step.completed && (
-                      <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">{step.detail}</div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+        {/* 6 · More: the one level-2 place, a drawer over the bay */}
+        {moreOpen && (
+          <div className="absolute bottom-2 right-2 top-2 z-30 w-[380px] max-w-[94vw]">
+            <MorePanel
+              clinicalCase={clinicalCase}
+              simState={simState}
+              showCArmRays={prefs.showCArmBeams}
+              contrastRateMlPerSec={contrastRateMlPerSec}
+              onToggleCArmRays={() => updatePrefs({ showCArmBeams: !prefs.showCArmBeams })}
+              onChangeContrastRate={setContrastRateMlPerSec}
+              onChangeContrastSource={(source) =>
+                mutateState((s) => ({ ...s, contrast: { ...s.contrast, sourceDevice: source } }))
+              }
+              onUpdatePlaneA={(planeA) => mutateState((s) => ({ ...s, planeA }))}
+              onUpdatePlaneB={(planeB) => mutateState((s) => ({ ...s, planeB }))}
+              onApplyPreset={(planeA: CArmAngles, planeB?: CArmAngles) =>
+                mutateState((s) => ({ ...s, planeA, planeB: planeB ?? s.planeB }))
+              }
+              onToggle3DOverlay={() =>
+                mutateState((s) => ({
+                  ...s,
+                  show3DOverlayOnFluoro: s.examMode ? false : !s.show3DOverlayOnFluoro,
+                }))
+              }
+              onToggleVesselLabels={() =>
+                mutateState((s) => ({ ...s, showVesselLabels: !s.showVesselLabels }))
+              }
+              onSetDsaTools={handleSetDsaTools}
+              onStart3draSpin={handleStart3draSpin}
+              onStartDynaCtSpin={handleStartDynaCtSpin}
+              onTriggerDrill={handleTriggerDrill}
+              onResetCase={handleResetAll}
+              onClose={() => setMoreOpen(false)}
+              tab={moreTab}
+              onChangeTab={setMoreTab}
+              layout={prefs.layout}
+              onChangeLayout={(layout) => updatePrefs({ layout })}
+              showFlow={prefs.showFlow}
+              onToggleFlow={() => updatePrefs({ showFlow: !prefs.showFlow })}
+              detailedHud={prefs.detailedHud}
+              onToggleDetailedHud={() => updatePrefs({ detailedHud: !prefs.detailedHud })}
+              precision={prefs.precisionControls}
+              onTogglePrecision={() => updatePrefs({ precisionControls: !prefs.precisionControls })}
+              autopilotActive={Boolean(simState.autopilotActive)}
+              onToggleAutopilot={handleToggleAutopilot}
+              examMode={isExam}
+              onToggleExamMode={onToggleExamMode}
+              proctorSteps={proctorSteps}
+              canReplay={canReplayCine}
+              onReplay={handleOpenCineReview}
+              audioEnabled={audioEnabled}
+              onToggleAudio={onToggleAudio}
+              onOpenHelp={() => onOpenHelp?.()}
+              usbRig={usbRig}
+              systemInfo={systemInfo}
+            />
           </div>
         )}
       </div>
 
-      {/* Docked 40px Siemens Pilot DSA Cine Review Strip (zero overlap with monitor HUDs) */}
+      {/* ------------------------------------------------------------------ */}
+      {/* 3 · Replay bar (only while reviewing a recorded angiogram)          */}
+      {/* ------------------------------------------------------------------ */}
       {inCineReview && activeCineFrame && (
-        <div className="h-10 shrink-0 bg-[#0e131a] border-t border-[#252f3f] px-3 flex items-center gap-3 select-none">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="hidden lg:inline text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 mr-1">
-              DSA Cine
-            </span>
-            <button
-              type="button"
+        <section
+          aria-label="Replay"
+          className="nv-card nv-rise mx-2 mt-2 flex h-11 shrink-0 select-none items-center gap-3 pl-2 pr-2"
+          onMouseDown={(e) => {
+            // Buttons never keep focus (the scrubber must, or it could not be dragged).
+            if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+          }}
+        >
+          <div className="flex shrink-0 items-center gap-1">
+            <IconButton
+              size="sm"
+              variant={cinePlaying ? 'on' : 'secondary'}
+              label={cinePlaying ? 'Pause the replay' : 'Play the replay'}
               onClick={() => setCinePlaying((p) => !p)}
-              title={cinePlaying ? 'Pause Cine Review' : 'Play DSA Cine (6 fps)'}
-              className={`hosp-btn h-7 w-7 px-0 ${cinePlaying ? 'hosp-btn-active' : ''}`}
             >
-              {cinePlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCinePlaying(false);
-                setCineReplayIndex((i) =>
-                  i === null ? 0 : (i - 1 + cineFrames.length) % cineFrames.length
-                );
-              }}
-              title="Previous frame"
-              className="hosp-btn h-7 w-7 px-0"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCinePlaying(false);
-                setCineReplayIndex((i) => (i === null ? 0 : (i + 1) % cineFrames.length));
-              }}
-              title="Next frame"
-              className="hosp-btn h-7 w-7 px-0"
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+              {cinePlaying ? (
+                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </IconButton>
+            <IconButton size="sm" label="Previous frame" onClick={() => stepReplay(-1)}>
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
+            <IconButton size="sm" label="Next frame" onClick={() => stepReplay(1)}>
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
           </div>
 
-          <div className="flex-1 min-w-[160px] flex flex-col justify-center gap-0.5">
-            <div className="flex items-center justify-between text-[10.5px] font-mono tabular-nums leading-none">
-              <span className="text-slate-200 font-semibold">
-                F{clampedCineIdx + 1}/{cineFrames.length} · {activeCineFrame.elapsedSec.toFixed(1)}s ·{' '}
-                <span className="uppercase text-[#8cc0ea]">{activeCineFrame.phase}</span>
-              </span>
-              <span className="hidden md:inline text-[10px] text-slate-500">
-                Mask · Arterial · Capillary · Venous
-              </span>
-            </div>
-            <div className="relative flex items-center h-3.5">
-              <div
-                className="absolute inset-x-0 h-[3px] rounded-full opacity-75 pointer-events-none"
-                style={{ background: cinePhaseTrackBackground }}
-              />
-              <input
-                type="range"
-                min={0}
-                max={Math.max(0, cineFrames.length - 1)}
-                step={1}
-                value={clampedCineIdx}
-                onChange={(e) => {
-                  setCinePlaying(false);
-                  setCineReplayIndex(Number(e.target.value));
-                }}
-                aria-label="DSA Cine Frame Scrubber"
-                className="cath-slider relative z-10 !bg-transparent"
-              />
-            </div>
-          </div>
+          <span className="w-[232px] shrink-0 whitespace-nowrap text-13 text-ink-2">
+            Frame <span className="font-medium text-ink-1">{clampedCineIdx + 1}</span> of{' '}
+            {cineFrames.length} · {activeCineFrame.elapsedSec.toFixed(1)} s ·{' '}
+            {REPLAY_PHASE_WORD[activeCineFrame.phase]}
+          </span>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
+          <input
+            type="range"
+            className="nv-slider min-w-[120px] flex-1"
+            min={0}
+            max={Math.max(0, cineFrames.length - 1)}
+            step={1}
+            value={clampedCineIdx}
+            onChange={(e) => {
+              setCinePlaying(false);
+              setCineReplayIndex(Number(e.target.value));
+            }}
+            // Let go of the keyboard afterwards, so W / S / Space reach the simulator again.
+            onPointerUp={(e) => e.currentTarget.blur()}
+            aria-label="Replay position"
+          />
+
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              size="sm"
+              variant={iflowActive ? 'on' : 'secondary'}
+              aria-pressed={iflowActive}
+              disabled={cineFrames.length < 4}
               onClick={() => {
                 setIflowActive((prev) => {
                   const next = !prev;
-                  if (next) {
-                    setIflowCardHidden(false);
-                    setControlsOpen(false);
-                    setProctorOpen(false);
-                  } else {
-                    setIflowSummary(null);
-                  }
+                  if (next) setIflowCardHidden(false);
+                  else setIflowSummary(null);
                   return next;
                 });
               }}
-              disabled={cineFrames.length < 4}
               title={
                 cineFrames.length >= 4
-                  ? 'Siemens syngo iFlow: parametric Time-to-Peak perfusion map & dual-ROI Time-Density Curves'
-                  : 'Capture at least 4 DSA frames to compute syngo iFlow perfusion map'
+                  ? 'Colours each artery by how long the contrast took to arrive (parametric time-to-peak map, iFlow)'
+                  : 'Needs at least 4 recorded frames'
               }
-              className={`hosp-btn relative overflow-hidden h-7 px-2.5 text-[11.5px] ${
-                iflowActive ? 'hosp-btn-active' : ''
-              }`}
             >
-              <Activity className="w-3.5 h-3.5" />
-              <span>iFlow</span>
-              <span
-                aria-hidden="true"
-                className="absolute inset-x-1 bottom-0 h-[2px] rounded-full opacity-90"
-                style={{
-                  background:
-                    'linear-gradient(90deg, #dc2626 0%, #f59e0b 28%, #22c55e 56%, #06b6d4 78%, #2563eb 100%)',
-                }}
-              />
-            </button>
-            <button
-              type="button"
-              onClick={handleUseCineFrameAsRoadmap}
+              Colour flow map
+            </Button>
+            <Button
+              size="sm"
               disabled={!activeCineFrame.hasRoadmapSnapshot}
+              onClick={handleUseCineFrameAsRoadmap}
               title={
                 activeCineFrame.hasRoadmapSnapshot
-                  ? 'Load this exact arterial frame as the active Roadmap mask'
-                  : 'Scrub to an opacified arterial frame to create a Roadmap'
+                  ? 'Keep the arteries of this frame on the live X-ray as the roadmap'
+                  : 'Move to a frame where the arteries are filled with contrast'
               }
-              className="hosp-btn hosp-btn-active h-7 px-2.5 text-[11.5px]"
             >
-              <Route className="w-3.5 h-3.5" />
-              <span>Use Frame as Roadmap</span>
-            </button>
-            <button
-              type="button"
-              onClick={exitCineReview}
-              title="Exit Cine Review and return to live fluoroscopy (Esc)"
-              className="hosp-btn h-7 px-2.5 text-[11.5px]"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Back to Live</span>
-            </button>
+              Use as roadmap
+            </Button>
+            <Button size="sm" variant="primary" shortcut="Esc" onClick={exitCineReview}>
+              Back to live
+            </Button>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* BEDSIDE CONSOLE (158px) */}
-      <div className="h-[158px] shrink-0 p-2 bg-[#0b0e13] border-t border-[#252f3f]">
+      {/* ------------------------------------------------------------------ */}
+      {/* 4 · Guidance bar                                                    */}
+      {/* ------------------------------------------------------------------ */}
+      <CoachBar
+        className="mx-2 mt-2"
+        coach={coach}
+        onAction={handleCoachBarAction}
+        onDismiss={dismissAlert}
+      />
+
+      {/* ------------------------------------------------------------------ */}
+      {/* 5 · Dock                                                            */}
+      {/* ------------------------------------------------------------------ */}
+      <div className="h-[148px] shrink-0 p-2">
         <VistControlDeck
           clinicalCase={clinicalCase}
           simState={simState}
-          cArmOpen={cArmOpen}
-          onToggleCArm={() => setCArmOpen((v) => !v)}
+          highlight={coach.highlight}
+          precision={prefs.precisionControls}
+          canReplay={canReplayCine}
+          onReplay={handleOpenCineReview}
+          replayActive={inCineReview}
           onSelectDevice={handleSelectDevice}
           onSetManualAdvanceSpeed={(speed) => {
             if (Math.abs(speed) > 0) {
@@ -2108,7 +1637,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
                 }));
               }
             }
-            deckAdvanceSpeedRef.current = speed;
+            applyDeckAdvanceSpeed(speed);
           }}
           onStepAdvanceMm={handleStepAdvanceMm}
           onSetManualTorqueSpeed={(degPerSec) => {
@@ -2136,46 +1665,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
         />
       </div>
 
-      {/* C-Arm & DSA Tools popover (anchored above the console) */}
-      {cArmOpen && (
-        <div
-          className={`absolute right-2 ${inCineReview ? 'bottom-[206px]' : 'bottom-[166px]'} z-30 max-h-[calc(100%-174px)] flex`}
-        >
-          <CArmPanel
-            clinicalCase={clinicalCase}
-            simState={simState}
-            showCArmRays={showCArmRays}
-            contrastRateMlPerSec={contrastRateMlPerSec}
-            onToggleCArmRays={() => setShowCArmRays((v) => !v)}
-            onChangeContrastRate={setContrastRateMlPerSec}
-            onChangeContrastSource={(source) =>
-              mutateState((s) => ({ ...s, contrast: { ...s.contrast, sourceDevice: source } }))
-            }
-            onUpdatePlaneA={(planeA) => mutateState((s) => ({ ...s, planeA }))}
-            onUpdatePlaneB={(planeB) => mutateState((s) => ({ ...s, planeB }))}
-            onApplyPreset={(planeA: CArmAngles, planeB?: CArmAngles) =>
-              mutateState((s) => ({ ...s, planeA, planeB: planeB ?? s.planeB }))
-            }
-            onToggle3DOverlay={() =>
-              mutateState((s) => ({
-                ...s,
-                show3DOverlayOnFluoro: s.examMode ? false : !s.show3DOverlayOnFluoro,
-              }))
-            }
-            onToggleVesselLabels={() =>
-              mutateState((s) => ({ ...s, showVesselLabels: !s.showVesselLabels }))
-            }
-            onSetDsaTools={handleSetDsaTools}
-            onStart3draSpin={handleStart3draSpin}
-            onStartDynaCtSpin={handleStartDynaCtSpin}
-            onTriggerDrill={handleTriggerDrill}
-            onResetCase={handleResetAll}
-            onClose={() => setCArmOpen(false)}
-          />
-        </div>
-      )}
-
-      {/* Table-Side syngo DynaCT Cone-Beam CT Hemorrhage Check Modal */}
+      {/* CT check for bleeding (opens by itself when the CT spin finishes) */}
       <DynaCtModal
         open={dynaCtOpen}
         clinicalCase={clinicalCase}
@@ -2187,3 +1677,183 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
     </div>
   );
 };
+
+/* -------------------------------------------------------------------------- */
+/* Top-bar phase progress                                                      */
+/* -------------------------------------------------------------------------- */
+
+/** How much of the phase progress fits: every label, only the current one, or just the dots. */
+type PhaseDisplay = 'full' | 'current' | 'dots';
+
+/** Horizontal padding of the top bar and the gap between its groups (px-3, gap-4). */
+const TOP_BAR_PADDING_PX = 24;
+const TOP_BAR_GAP_PX = 16;
+/** Room the phase progress needs in each display mode (measured, with a little slack). */
+const PHASES_FULL_PX = 510;
+const PHASES_CURRENT_PX = 284;
+const PHASES_DOTS_PX = 232;
+
+/** Five numbered dots joined by short lines. Read-only: it shows progress, it is not navigation. */
+function PhaseProgress({ coach, display }: { coach: CoachState; display: PhaseDisplay }) {
+  const allDone = coach.phaseDone.length > 0 && coach.phaseDone.every(Boolean);
+  return (
+    <ol aria-label="Procedure progress" className="flex items-center text-13">
+      {PROCEDURE_PHASES.map((phase, i) => {
+        const done = Boolean(coach.phaseDone[i]);
+        const current = !allDone && !done && i === coach.phaseIndex;
+        const showLabel = display === 'full' || (display === 'current' && current);
+        const status = done ? 'done' : current ? 'now' : 'to do';
+        return (
+          <li
+            key={phase.label}
+            className="flex items-center"
+            aria-current={current ? 'step' : undefined}
+            title={`${i + 1}. ${phase.label}: ${status}`}
+          >
+            {i > 0 ? (
+              <span
+                aria-hidden="true"
+                className={cx('mx-2 h-px w-4', coach.phaseDone[i - 1] ? 'bg-line-strong' : 'bg-line')}
+              />
+            ) : null}
+            <span
+              aria-hidden="true"
+              className={cx(
+                'flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-12 font-medium',
+                done
+                  ? 'bg-surface-3 text-accent'
+                  : current
+                    ? 'border-[1.5px] border-accent text-accent'
+                    : 'border-[1.5px] border-line-strong text-ink-3'
+              )}
+            >
+              {done ? <Check className="h-3 w-3" strokeWidth={3} /> : i + 1}
+            </span>
+            <span
+              className={cx(
+                'whitespace-nowrap',
+                showLabel ? 'ml-1.5' : 'sr-only',
+                done ? 'text-ink-2' : current ? 'font-medium text-ink-1' : 'text-ink-3'
+              )}
+            >
+              {phase.label}
+              <span className="sr-only"> ({status})</span>
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Colour flow map: time-density chart                                         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * How the contrast arrives at two points on the frontal X-ray over the recorded angiogram
+ * (time-density curves). Point 2 peaking much later than point 1 means slow flow in between.
+ */
+function FlowChartCard({ summary, onHide }: { summary: IflowAnalysisSummary; onHide: () => void }) {
+  const W = 256;
+  const H = 104;
+  const padL = 24;
+  const padR = 8;
+  const padT = 8;
+  const padB = 22;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxT = Math.max(0.5, summary.maxTimeSec);
+  const xOf = (t: number) => padL + Math.max(0, Math.min(1, t / maxT)) * plotW;
+  const yOf = (v: number) => padT + (1 - Math.max(0, Math.min(1, v))) * plotH;
+  const toPath = (pts: Array<{ t: number; v: number }>) =>
+    pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.t).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(' ');
+
+  const delay = summary.cctSec;
+  const delayed = delay > 4.5;
+  const axisText = {
+    fill: '#8c8c85',
+    fontSize: 11,
+    fontFamily: "'Geist Variable', system-ui, sans-serif",
+  } as const;
+  const curves = [
+    { roi: summary.roi1, color: ROI_COLOR.roi1, name: 'Point 1' },
+    { roi: summary.roi2, color: ROI_COLOR.roi2, name: 'Point 2' },
+  ];
+
+  return (
+    <div
+      className="nv-popover nv-rise absolute bottom-4 right-4 z-20 w-[288px] select-none p-4"
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className="text-13 font-medium text-ink-1"
+          title="Time-density curves: how much contrast is at each point over time"
+        >
+          Contrast arrival
+        </span>
+        <IconButton size="sm" label="Hide the chart (the colour flow map stays on)" onClick={onHide}>
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </IconButton>
+      </div>
+
+      <svg viewBox={`0 0 ${W} ${H}`} className="mt-2 block w-full" role="img" aria-label="Contrast over time at the two points">
+        <line x1={padL} y1={padT + plotH * 0.5} x2={padL + plotW} y2={padT + plotH * 0.5} stroke="#2e2e2b" strokeDasharray="2 3" strokeWidth="1" />
+        <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#3e3e3a" strokeWidth="1" />
+        <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#3e3e3a" strokeWidth="1" />
+        <text x={padL - 5} y={padT + 9} textAnchor="end" {...axisText}>
+          1
+        </text>
+        <text x={padL - 5} y={padT + plotH + 1} textAnchor="end" {...axisText}>
+          0
+        </text>
+        <text x={padL} y={H - 4} textAnchor="start" {...axisText}>
+          0 s
+        </text>
+        <text x={padL + plotW * 0.5} y={H - 4} textAnchor="middle" {...axisText}>
+          {(maxT * 0.5).toFixed(1)} s
+        </text>
+        <text x={padL + plotW} y={H - 4} textAnchor="end" {...axisText}>
+          {maxT.toFixed(1)} s
+        </text>
+        {curves.map(({ roi, color }) => (
+          <g key={roi.id}>
+            {roi.samples.length >= 2 ? (
+              <path d={toPath(roi.samples)} fill="none" stroke={color} strokeWidth="1.75" strokeLinejoin="round" />
+            ) : null}
+            <line
+              x1={xOf(roi.ttpSec)}
+              y1={yOf(roi.peakDensity)}
+              x2={xOf(roi.ttpSec)}
+              y2={padT + plotH}
+              stroke={color}
+              strokeOpacity="0.45"
+              strokeDasharray="2 2"
+              strokeWidth="1"
+            />
+            <circle cx={xOf(roi.ttpSec)} cy={yOf(roi.peakDensity)} r="2.6" fill={color} />
+          </g>
+        ))}
+      </svg>
+
+      <div className="mt-2 flex items-center justify-between gap-2 text-12 text-ink-2">
+        {curves.map(({ roi, color, name }) => (
+          <span key={roi.id} className="inline-flex items-center gap-1.5 whitespace-nowrap" title={`${roi.label}: contrast peaks after ${roi.ttpSec.toFixed(1)} s (time to peak)`}>
+            <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+            {name} <span className="font-medium text-ink-1">{roi.ttpSec.toFixed(1)} s</span>
+          </span>
+        ))}
+        <Chip
+          tone={delayed ? 'warn' : 'accent'}
+          title="How much later the contrast peaks at point 2 than at point 1 (cerebral circulation time). Over 4.5 s is slow."
+        >
+          {delayed ? 'Slow' : 'Delay'} {delay < 0 ? '−' : ''}
+          {Math.abs(delay).toFixed(1)} s
+        </Chip>
+      </div>
+
+      <p className="mt-2 text-12 text-ink-3">Click the frontal X-ray to move the two points.</p>
+    </div>
+  );
+}

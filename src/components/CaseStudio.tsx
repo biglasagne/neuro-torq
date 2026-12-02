@@ -1,15 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowRight,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-  RefreshCw,
-  RotateCcw,
-  Upload,
-} from 'lucide-react';
+import { AlertCircle, Check, ChevronRight, Loader2, Play, RefreshCw, Upload, X } from 'lucide-react';
 import type {
   ClinicalCase,
+  ImagingModality,
+  PreOpAnatomySummary,
   SegmentationSettings,
   ThrombusFirmness,
   VascularGraph,
@@ -21,10 +15,34 @@ import {
   createCustomCaseFromImport,
   extractVascularGraphFromVolume,
 } from '../engine/vesselSegmentation';
-import { fetchSampleRealNiftiFile, type RealCaseSummary } from '../engine/realCaseLoader';
+import {
+  fetchSampleRealNiftiFile,
+  TOPCOW_DATASET_LICENSE,
+  TOPCOW_DATASET_SOURCE,
+  type RealCaseSummary,
+} from '../engine/realCaseLoader';
 import { computePreOpAnatomySummary } from '../engine/preOpPlanner';
+import {
+  CLOT_FIRMNESS_META,
+  DIFFICULTY_META,
+  caseDisplayName,
+  patientPhrase,
+  plainStrategy,
+} from '../data/glossary';
+import { usePrefs } from '../state/prefs';
 import { MPRViewer } from './MPRViewer';
 import { VascularTwin3D } from './VascularTwin3D';
+import {
+  Button,
+  Chip,
+  IconButton,
+  SectionLabel,
+  Segmented,
+  SliderRow,
+  SwitchRow,
+  cx,
+  type SegmentedOption,
+} from './ui';
 
 export interface CaseStudioProps {
   cases: ClinicalCase[];
@@ -34,50 +52,271 @@ export interface CaseStudioProps {
   activeCase: ClinicalCase;
   onSelectCase: (caseId: string) => void;
   onImportCustomCase: (customCase: ClinicalCase) => void;
-  onLaunchAngioSuite: (configuredCase: ClinicalCase, examMode?: boolean) => void;
+  onLaunchAngioSuite: (
+    configuredCase: ClinicalCase,
+    examMode?: boolean,
+    options?: { demo?: boolean }
+  ) => void;
+  onOpenHelp?: () => void;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Vocabulary local to this screen                                             */
+/* -------------------------------------------------------------------------- */
+
+type StudioView = 'briefing' | 'setup';
+type LaunchMode = 'guided' | 'exam';
+
+const VIEW_OPTIONS: ReadonlyArray<SegmentedOption<StudioView>> = [
+  { value: 'briefing', label: 'Briefing', title: 'The patient, the plan and the anatomy' },
+  { value: 'setup', label: 'Scan & clot setup', title: 'Look through the scan and change the clot' },
+];
+
+const MODE_OPTIONS: ReadonlyArray<SegmentedOption<LaunchMode>> = [
+  { value: 'guided', label: 'Guided', title: 'Step-by-step hints' },
+  { value: 'exam', label: 'Exam', title: 'No hints. You are scored.' },
+];
 
 interface WindowPreset {
   id: string;
   label: string;
+  title: string;
   width: number;
   level: number;
 }
 
 const WINDOW_PRESETS: WindowPreset[] = [
-  { id: 'cta', label: 'CTA', width: 700, level: 220 },
-  { id: 'brain', label: 'Brain', width: 90, level: 40 },
-  { id: 'bone', label: 'Bone', width: 2200, level: 550 },
-  { id: 'mra', label: 'MRA', width: 650, level: 300 },
+  { id: 'cta', label: 'Arteries', title: 'CT angiography window (width 700, level 220)', width: 700, level: 220 },
+  { id: 'brain', label: 'Brain', title: 'Brain tissue window (width 90, level 40)', width: 90, level: 40 },
+  { id: 'bone', label: 'Bone', title: 'Bone window (width 2200, level 550)', width: 2200, level: 550 },
+  { id: 'mra', label: 'MR', title: 'MR angiography window (width 650, level 300)', width: 650, level: 300 },
 ];
 
-const FIRMNESS_OPTIONS: Array<{ value: ThrombusFirmness; label: string; hint: string }> = [
-  { value: 'soft', label: 'Soft fibrin', hint: 'Integrates quickly; higher fragmentation risk' },
-  { value: 'mixed', label: 'Mixed', hint: 'Standard erythrocyte-fibrin clot' },
-  { value: 'firm_calcified', label: 'Firm / calcified', hint: 'Harder to cross; more retrieval drag' },
-];
+const WINDOW_OPTIONS: ReadonlyArray<SegmentedOption<string>> = WINDOW_PRESETS.map((p) => ({
+  value: p.id,
+  label: p.label,
+  title: p.title,
+}));
+
+const FIRMNESS_ORDER: ThrombusFirmness[] = ['soft', 'mixed', 'firm_calcified'];
+
+const FIRMNESS_OPTIONS: ReadonlyArray<SegmentedOption<ThrombusFirmness>> = FIRMNESS_ORDER.map((value) => ({
+  value,
+  label: CLOT_FIRMNESS_META[value].label,
+  title: CLOT_FIRMNESS_META[value].hint,
+}));
+
+const ARCH_PLAIN: Record<PreOpAnatomySummary['archType'], string> = {
+  'Type I': 'Gentle',
+  'Type II': 'Moderate',
+  'Type III': 'Steep',
+};
+
+const BEND_PLAIN: Record<PreOpAnatomySummary['siphonTortuosityGrade'], string> = {
+  'Grade I': 'Gentle',
+  'Grade II': 'Moderate',
+  'Grade III': 'Tight',
+  'Grade IV': 'Very tight',
+};
+
+const NIHSS_TITLE = 'NIHSS: stroke severity score from 0 to 42. Higher is worse.';
 
 const isRealCase = (c: ClinicalCase) => Boolean(c.isRealData || c.volume.isRealScan);
 
 function formatSpacing(s: [number, number, number]): string {
   const f = (v: number) => (v >= 1 ? v.toFixed(1) : v.toFixed(2));
-  return `${f(s[0])}×${f(s[1])}×${f(s[2])} mm`;
+  return `${f(s[0])} × ${f(s[1])} × ${f(s[2])} mm`;
 }
 
-/** Splits an occlusion label cleanly into Line 1 (primary vessel) + optional Line 2 qualifier so worklist rows never suffer ugly mid-word truncation. */
-function splitOcclusionLabel(label: string): { primary: string; qualifier: string | null } {
-  const parenMatch = label.match(/^([^(]+?)\s*\(([^)]+)\)(.*)$/);
-  if (parenMatch) {
-    const primary = parenMatch[1].trim();
-    const extra = `${parenMatch[2].trim()}${parenMatch[3] ? ` ${parenMatch[3].trim()}` : ''}`.trim();
-    return { primary, qualifier: extra || null };
-  }
-  const plusIdx = label.indexOf(' + ');
-  if (plusIdx > 0) {
-    return { primary: label.slice(0, plusIdx).trim(), qualifier: label.slice(plusIdx + 3).trim() };
-  }
-  return { primary: label.trim(), qualifier: null };
+function scanKind(modality: ImagingModality): 'CT' | 'MR' | 'image' {
+  if (modality === 'TOF-MRA') return 'MR';
+  if (modality === '2D-ANGIO') return 'image';
+  return 'CT';
 }
+
+/** Short source label for a case card chip. */
+function sourceChipLabel(modality: ImagingModality, training: boolean): string {
+  if (training) return 'Training';
+  const kind = scanKind(modality);
+  return kind === 'image' ? 'Image' : `${kind} scan`;
+}
+
+/** Source phrase for the line under the case name. */
+function sourcePhrase(c: Pick<ClinicalCase, 'modality'>, kind: 'real' | 'training' | 'import'): string {
+  if (kind === 'training') return 'training anatomy';
+  const scan = scanKind(c.modality);
+  const noun = scan === 'image' ? 'angiogram image' : `${scan} scan`;
+  return kind === 'import' ? `your imported ${noun}` : `real ${noun}`;
+}
+
+function nihssSeverity(nihss: number): string {
+  if (nihss <= 4) return 'mild';
+  if (nihss <= 15) return 'moderate';
+  if (nihss <= 20) return 'moderate to severe';
+  return 'severe';
+}
+
+/**
+ * Plain case name in sentence case. `caseDisplayName` keeps whatever capitals the artery label
+ * has ("Left internal carotid Cavernous/Supraclinoid occlusion"), which matters once the clot is
+ * moved or a scan is imported; abbreviations such as M1, ACA and PCom stay as they are.
+ */
+function caseName(occlusionLabel: string): string {
+  return caseDisplayName(occlusionLabel).replace(
+    /([\s/-])([A-Z][a-z]{2,})\b/g,
+    (_match, sep: string, word: string) => `${sep}${word.toLowerCase()}`
+  );
+}
+
+/** "Right M1 occlusion" → "right M1" (keeps names such as "ACom" intact). */
+function arteryFromName(displayName: string): string {
+  const s = displayName.replace(/\s+occlusion$/i, '');
+  if (s.length > 1 && /[a-z]/.test(s.charAt(1))) return `${s.charAt(0).toLowerCase()}${s.slice(1)}`;
+  return s;
+}
+
+/**
+ * The planner's one-line tip is written for specialists. Its five fixed openings map onto
+ * plain sentences; anything unrecognised is shown as written.
+ */
+function plainTip(preOp: PreOpAnatomySummary): string {
+  const note = preOp.difficultyNote;
+  const width = `${preOp.targetCaliberMm.toFixed(1)} mm`;
+  if (note.startsWith('360°')) {
+    return 'The neck artery makes a full loop and the arch is steep. Slide the aspiration catheter over the microcatheter so it does not kink.';
+  }
+  if (note.startsWith('Firm/calcified')) {
+    return 'The clot is firm. Inflate the balloon, then use a firm stent grip or pulsed suction to work it loose.';
+  }
+  if (note.startsWith('High siphon')) {
+    return `The artery bends tightly on the way up (${preOp.siphonTortuosityGrade}). Take the aspiration catheter past the bends slowly, over the microcatheter.`;
+  }
+  if (note.startsWith('Distal')) {
+    return `The artery is narrow at the clot (${width}). Pull back gently.`;
+  }
+  if (note.startsWith('Favorable')) {
+    return `Access is straightforward and the artery is wide at the clot (${width}), so this should go smoothly.`;
+  }
+  return note;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Small local parts                                                           */
+/* -------------------------------------------------------------------------- */
+
+function CaseCard({
+  name,
+  meta,
+  difficulty,
+  source,
+  selected,
+  loading,
+  startHere,
+  title,
+  onClick,
+}: {
+  name: string;
+  meta: string;
+  difficulty: ClinicalCase['difficulty'];
+  source: string;
+  selected: boolean;
+  loading?: boolean;
+  startHere?: boolean;
+  title?: string;
+  onClick: () => void;
+}) {
+  const level = DIFFICULTY_META[difficulty];
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={selected}
+      aria-busy={loading || undefined}
+      title={title}
+      className={cx(
+        'block w-full rounded-panel px-3 py-2.5 text-left transition-colors duration-150',
+        selected ? 'bg-surface-3 ring-[1.5px] ring-inset ring-accent/90' : 'bg-surface-1 hover:bg-surface-2'
+      )}
+    >
+      <span className="flex h-[22px] items-center justify-between gap-2">
+        <span className="truncate text-14 font-medium text-ink-1">{name}</span>
+        {loading ? (
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ink-2" aria-label="Loading" />
+        ) : startHere ? (
+          <Chip tone="accent" className="shrink-0">
+            Start here
+          </Chip>
+        ) : null}
+      </span>
+      <span className={cx('mt-0.5 block truncate text-12', selected ? 'text-ink-2' : 'text-ink-3')}>{meta}</span>
+      <span className="mt-2 flex flex-wrap gap-1.5">
+        <Chip title={level.hint} className={selected ? '!bg-surface-1' : undefined}>
+          {level.label}
+        </Chip>
+        <Chip className={selected ? '!bg-surface-1' : undefined}>{source}</Chip>
+      </span>
+    </button>
+  );
+}
+
+function CaseGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h3 className="nv-label mb-2 px-1">{label}</h3>
+      <div className="space-y-1.5">{children}</div>
+    </section>
+  );
+}
+
+function BriefCard({
+  label,
+  title,
+  children,
+}: {
+  label: string;
+  title?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="nv-card p-4" title={title}>
+      <h3 className="nv-label mb-2">{label}</h3>
+      {children}
+    </section>
+  );
+}
+
+function GlanceRow({ label, value, title }: { label: string; value: React.ReactNode; title?: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 py-1" title={title}>
+      <dt className="text-13 text-ink-2">{label}</dt>
+      <dd className="m-0 text-right text-13 font-medium text-ink-1">{value}</dd>
+    </div>
+  );
+}
+
+function SettingsSection({
+  label,
+  right,
+  children,
+}: {
+  label: string;
+  right?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section>
+      <div className="mb-3 flex h-7 items-center justify-between gap-3">
+        <SectionLabel>{label}</SectionLabel>
+        {right}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Cases screen                                                                */
+/* -------------------------------------------------------------------------- */
 
 export const CaseStudio: React.FC<CaseStudioProps> = ({
   cases,
@@ -88,14 +327,17 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
   onSelectCase,
   onImportCustomCase,
   onLaunchAngioSuite,
+  onOpenHelp,
 }) => {
-  // Working graph & thrombus configuration (resets when the case changes)
+  const [prefs, updatePrefs] = usePrefs();
+
+  // Working graph & clot configuration (resets when the case changes)
   const [workingGraph, setWorkingGraph] = useState<VascularGraph>(activeCase.graph);
   const [clotNodeId, setClotNodeId] = useState<string>(activeCase.initialClotNodeId);
   const [clotLengthMm, setClotLengthMm] = useState<number>(activeCase.initialClotLengthMm);
   const [clotFirmness, setClotFirmness] = useState<ThrombusFirmness>(activeCase.initialClotFirmness);
 
-  // MPR display
+  // Scan display
   const [windowWidth, setWindowWidth] = useState<number>(activeCase.volume.defaultWindow ?? 700);
   const [windowLevel, setWindowLevel] = useState<number>(activeCase.volume.defaultLevel ?? 220);
   const [activePresetId, setActivePresetId] = useState<string>(
@@ -104,10 +346,11 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
   const [showMip, setShowMip] = useState<boolean>(false);
   const [showSegOverlay, setShowSegOverlay] = useState<boolean>(true);
 
-  // Advanced segmentation & launch mode
-  const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
-  const [trainingOpen, setTrainingOpen] = useState<boolean>(true);
-  const [launchExamMode, setLaunchExamMode] = useState<boolean>(false);
+  // Level 1 (briefing) vs level 2 (scan & clot setup), and how the case is launched
+  const [view, setView] = useState<StudioView>('briefing');
+  const [launchMode, setLaunchMode] = useState<LaunchMode>('guided');
+
+  // Vessel detection
   const [segSettings, setSegSettings] = useState<SegmentationSettings>({
     thresholdHu: activeCase.volume.vesselThresholdDefault ?? 240,
     skullStripEnabled: true,
@@ -121,7 +364,19 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
-  const [importFeedback, setImportFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [importFeedback, setImportFeedback] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+    detail?: string;
+  } | null>(null);
+
+  // Which not-yet-loaded real scan the screen is waiting for (see `pendingSummary`)
+  const [interacted, setInteracted] = useState(false);
+  const [requestedId, setRequestedId] = useState<string | null>(null);
+
+  // The 3D view is costly to build, so it mounts once the first case to show is known
+  // (on a cold start that is the real scan that is still downloading, not the placeholder).
+  const [twinMounted, setTwinMounted] = useState(false);
 
   useEffect(() => {
     setWorkingGraph(activeCase.graph);
@@ -153,6 +408,37 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
   );
   const importedCases = useMemo(() => cases.filter((c) => c.isCustomImport), [cases]);
 
+  // A real scan that is still downloading and will replace what is on screen: either the one
+  // the user just picked, or (before any pick) the scan the app loads on startup.
+  const pendingSummary = useMemo(() => {
+    if (loadingCaseId === null || loadingCaseId === activeCase.id) return null;
+    if (requestedId !== loadingCaseId && interacted) return null;
+    return realSummaries.find((rs) => rs.id === loadingCaseId) ?? null;
+  }, [loadingCaseId, activeCase.id, requestedId, interacted, realSummaries]);
+  const pending = pendingSummary !== null;
+  const selectedCaseId = pendingSummary ? pendingSummary.id : activeCase.id;
+
+  useEffect(() => {
+    if (twinMounted || pending) return;
+    const timer = window.setTimeout(() => setTwinMounted(true), 60);
+    return () => window.clearTimeout(timer);
+  }, [twinMounted, pending]);
+
+  // Keep the selected card in view (a freshly imported scan lands at the bottom of the list)
+  const caseListRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    caseListRef.current
+      ?.querySelector('[aria-pressed="true"]')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [selectedCaseId]);
+
+  const handlePickCase = (caseId: string) => {
+    if (loadingCaseId === caseId) return;
+    setInteracted(true);
+    setRequestedId(cases.some((c) => c.id === caseId) ? null : caseId);
+    onSelectCase(caseId);
+  };
+
   const selectedNode = workingGraph.nodes[clotNodeId] ?? workingGraph.nodes[workingGraph.rootNodeId];
 
   const coveredClotNodes = useMemo(() => {
@@ -160,8 +446,9 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
     return collectNodesForClot(workingGraph, selectedNode.id, clotLengthMm);
   }, [workingGraph, selectedNode, clotLengthMm]);
 
+  const clotMoved = clotNodeId !== activeCase.initialClotNodeId;
   const clotModified =
-    clotNodeId !== activeCase.initialClotNodeId ||
+    clotMoved ||
     clotLengthMm !== activeCase.initialClotLengthMm ||
     clotFirmness !== activeCase.initialClotFirmness;
 
@@ -212,7 +499,7 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
     setVesselVoxelCount(extracted.vesselVoxelCount);
     if (!extracted.graph.nodes[clotNodeId]) setClotNodeId(extracted.suggestedClotNodeId);
     setResegmentNotice(
-      `Extracted ${extracted.graph.orderedNodeIds.length} centerline nodes (${extracted.vesselVoxelCount.toLocaleString()} voxels)`
+      `Found ${extracted.graph.orderedNodeIds.length.toLocaleString()} vessel points in ${extracted.vesselVoxelCount.toLocaleString()} voxels.`
     );
   };
 
@@ -237,8 +524,14 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
         parsed.detectedFormat,
         customName
       );
+      setInteracted(true);
+      setRequestedId(null);
       onImportCustomCase(customCase);
-      setImportFeedback({ kind: 'ok', text: `${parsed.detectedFormat}: ${parsed.summary}` });
+      setImportFeedback({
+        kind: 'ok',
+        text: 'Scan imported. It is selected under Your scans.',
+        detail: `${parsed.detectedFormat}: ${parsed.summary}`,
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to read this scan.';
       setImportFeedback({ kind: 'err', text: message });
@@ -261,6 +554,14 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
     }
   };
 
+  const handleLaunch = (demo: boolean) => {
+    if (pending) return;
+    updatePrefs({ welcomed: true });
+    if (demo) onLaunchAngioSuite(previewCase, false, { demo: true });
+    else onLaunchAngioSuite(previewCase, launchMode === 'exam');
+  };
+
+  const isMra = activeCase.modality === 'TOF-MRA';
   const isLowDynamicRange = activeCase.volume.maxVal <= 300;
   const threshMin = isLowDynamicRange ? 15 : 80;
   const threshMax = isLowDynamicRange
@@ -268,566 +569,527 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
     : Math.min(1000, Math.max(600, activeCase.volume.maxVal));
   const clampedThreshold = Math.max(threshMin, Math.min(threshMax, segSettings.thresholdHu));
 
-  const real = isRealCase(activeCase);
-  const loadingActive = loadingCaseId !== null;
-  const firmnessLabel = FIRMNESS_OPTIONS.find((f) => f.value === clotFirmness)?.label ?? '';
+  /* ---------- What the header and the briefing say ---------- */
 
-  const rowClass = (selected: boolean) =>
-    `w-full text-left rounded-md border transition-colors ${
-      selected
-        ? 'bg-[#1a324b] border-[#2f6ea8] border-l-2 border-l-[#5299d3]'
-        : 'bg-[#151c27] border-[#252f3f] hover:bg-[#1b2433] hover:border-[#324156]'
-    }`;
+  const caseKind: 'real' | 'training' | 'import' = activeCase.isCustomImport
+    ? 'import'
+    : isRealCase(activeCase)
+      ? 'real'
+      : 'training';
 
-  const pillBtn = (active: boolean) =>
-    `px-2 h-6 rounded text-[11px] font-semibold transition-colors ${
-      active ? 'bg-[#2f6ea8] text-white' : 'text-slate-400 hover:text-slate-100 hover:bg-[#1b2230]'
-    }`;
+  const displayName = pendingSummary
+    ? caseName(pendingSummary.occlusionLabel)
+    : caseName(previewCase.occlusionLabel);
+  const headerPatient = pendingSummary
+    ? patientPhrase(pendingSummary.patientAge, pendingSummary.patientSex)
+    : patientPhrase(activeCase.patientAge, activeCase.patientSex);
+  const headerNihss = pendingSummary ? pendingSummary.nihss : activeCase.nihss;
+  const headerSource = pendingSummary
+    ? sourcePhrase(pendingSummary, 'real')
+    : sourcePhrase(activeCase, caseKind);
+
+  const problemLead = `${/^(8|11|18)/.test(String(activeCase.patientAge)) ? 'An' : 'A'} ${patientPhrase(
+    activeCase.patientAge,
+    activeCase.patientSex
+  )} with a ${nihssSeverity(
+    activeCase.nihss
+  )} stroke (NIHSS ${activeCase.nihss}). A blood clot is blocking the ${arteryFromName(
+    displayName
+  )}, and the brain beyond it is not getting blood.`;
+
+  const problemDetail = clotMoved
+    ? 'You moved the clot, so this is no longer the standard version of the case. Reset it in Scan & clot setup.'
+    : caseKind === 'import'
+      ? 'This is a scan you imported. Its arteries were detected automatically: open Scan & clot setup to check them or to move the clot.'
+      : activeCase.clinicalSummary.replace(/\bSIMULATED\b/g, 'simulated').trim();
+
+  const strategy = plainStrategy(preOp.recommendedStrategy);
+  const firmness = CLOT_FIRMNESS_META[clotFirmness];
+  const clotInPosterior = selectedNode?.territory === 'posterior';
+
+  const scanLine = `${isMra ? 'MR angiogram' : activeCase.volume.modality === '2D-ANGIO' ? 'Angiogram image' : 'CT angiogram'} · ${activeCase.volume.dims.join(' × ')} voxels`;
+  const scanLineTitle = [
+    `Window width ${Math.round(windowWidth)}, level ${Math.round(windowLevel)}.`,
+    activeCase.volume.isRealScan && activeCase.volume.originalSpacing
+      ? `Scanner resolution ${formatSpacing(activeCase.volume.originalSpacing)}${
+          activeCase.volume.originalDims ? ` (${activeCase.volume.originalDims.join(' × ')} voxels)` : ''
+        }.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
-    <div className="flex-1 min-h-0 flex overflow-hidden bg-[#090c10]">
-      {/* LEFT: Hospital RIS/PACS Patient Worklist */}
-      <aside className="w-[295px] xl:w-[315px] shrink-0 bg-[#11161f] border-r border-[#252f3f] flex flex-col min-h-0">
-        <div className="flex-1 overflow-y-auto p-2.5 space-y-3 min-h-0">
-          {/* Real clinical cases */}
-          <div>
-            <div className="flex items-center justify-between px-0.5 mb-1.5">
-              <span className="hosp-zone-label">Patient Worklist</span>
-              <span className="text-[10.5px] text-slate-500">TopCoW 2024</span>
-            </div>
-            <div className="space-y-1.5">
-              {realList.map(({ summary: rs, loaded }) => {
-                const selected = activeCase.id === rs.id;
-                const loading = loadingCaseId === rs.id;
-                const isMra = rs.modality === 'TOF-MRA';
-                const { primary, qualifier } = splitOcclusionLabel(rs.occlusionLabel);
-                return (
-                  <button
-                    key={rs.id}
-                    type="button"
-                    onClick={() => onSelectCase(rs.id)}
-                    disabled={loading}
-                    className={`${rowClass(selected)} px-2.5 py-2`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12.5px] font-semibold text-slate-100 leading-snug">
-                        {primary}
-                      </span>
-                      <span
-                        className={`shrink-0 text-[9.5px] font-mono font-semibold px-1.5 py-[1px] rounded border ${
-                          isMra
-                            ? 'border-[#4a3f6b] text-[#c4b5fd] bg-[#161325]'
-                            : 'border-[#255947] text-[#7ad8b0] bg-[#0e201a]'
-                        }`}
-                      >
-                        {isMra ? '3T MRA' : 'CTA'}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-400 leading-snug">
-                      <span className="truncate">
-                        {qualifier ? `${qualifier} · ` : ''}
-                        {rs.patientAge}
-                        {rs.patientSex} · NIHSS {rs.nihss} · {rs.resolutionLabel}
-                      </span>
-                      {loading ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[#8cc0ea]" />
-                      ) : !loaded ? (
-                        <span className="shrink-0 text-slate-500 text-[10.5px]">Load</span>
-                      ) : null}
-                    </div>
-                    {selected && (
-                      <p className="mt-1 text-[11px] leading-snug text-slate-400">{rs.variantNote}</p>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-            {loadError && (
-              <div className="mt-1.5 px-2 py-1.5 rounded text-[11.5px] border border-[#cf4a4a]/50 bg-[#2a1517] text-[#f0a8a8]">
-                Couldn’t load scan: {loadError}
-              </div>
-            )}
-          </div>
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-canvas">
+      {/* ------------------------------------------------------------------ */}
+      {/* Left: the case list. The whole column accepts dropped scan files.   */}
+      {/* ------------------------------------------------------------------ */}
+      <aside
+        className="relative flex min-h-0 w-[300px] shrink-0 flex-col bg-canvas min-[1360px]:w-[340px]"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setIsDraggingFile(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingFile(false);
+          void handleFiles(e.dataTransfer.files);
+        }}
+      >
+        <div className="shrink-0 px-4 pb-3 pt-1">
+          <h1 className="m-0 text-20 font-semibold text-ink-1">Cases</h1>
+          <p className="m-0 mt-0.5 text-13 text-ink-2">Pick a patient to treat.</p>
+        </div>
 
-          {/* Training scenarios */}
-          <div>
-            <button
-              type="button"
-              onClick={() => setTrainingOpen((v) => !v)}
-              className="w-full flex items-center justify-between px-0.5 mb-1.5 text-left"
+        <div ref={caseListRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-3">
+          <CaseGroup label="Real patient scans">
+            {realList.map(({ summary: rs, loaded }, index) => (
+              <CaseCard
+                key={rs.id}
+                name={caseName(rs.occlusionLabel)}
+                meta={`${rs.patientAge} ${rs.patientSex} · NIHSS ${rs.nihss}`}
+                difficulty={rs.difficulty}
+                source={sourceChipLabel(rs.modality, false)}
+                selected={selectedCaseId === rs.id}
+                loading={loadingCaseId === rs.id}
+                startHere={index === 0 && !prefs.welcomed}
+                title={`${rs.variantNote}${loaded ? '' : ' · The scan downloads when you pick it.'}`}
+                onClick={() => handlePickCase(rs.id)}
+              />
+            ))}
+            {loadError ? (
+              <p role="alert" className="m-0 flex items-start gap-1.5 px-1 pt-1 text-12 text-danger">
+                <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" />
+                <span>Could not load the scan: {loadError}</span>
+              </p>
+            ) : null}
+          </CaseGroup>
+
+          <CaseGroup label="Training anatomy">
+            {syntheticCases.map((c) => (
+              <CaseCard
+                key={c.id}
+                name={caseName(c.occlusionLabel)}
+                meta={`${c.patientAge} ${c.patientSex} · NIHSS ${c.nihss}`}
+                difficulty={c.difficulty}
+                source={sourceChipLabel(c.modality, true)}
+                selected={selectedCaseId === c.id}
+                title={c.subtitle}
+                onClick={() => handlePickCase(c.id)}
+              />
+            ))}
+          </CaseGroup>
+
+          {importedCases.length > 0 ? (
+            <CaseGroup label="Your scans">
+              {importedCases.map((c) => (
+                <CaseCard
+                  key={c.id}
+                  name={c.title}
+                  meta={caseName(c.occlusionLabel)}
+                  difficulty={c.difficulty}
+                  source={sourceChipLabel(c.modality, false)}
+                  selected={selectedCaseId === c.id}
+                  title={c.subtitle}
+                  onClick={() => handlePickCase(c.id)}
+                />
+              ))}
+            </CaseGroup>
+          ) : null}
+        </div>
+
+        <div className="shrink-0 px-3 pb-3 pt-1">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".dcm,.nii,.nii.gz,.gz,.png,.jpg,.jpeg,.webp"
+            onChange={(e) => void handleFiles(e.target.files)}
+            className="hidden"
+          />
+          {importFeedback ? (
+            <p
+              role="status"
+              title={importFeedback.detail}
+              className={cx(
+                'm-0 mb-1 flex items-start gap-1.5 px-1 text-12',
+                importFeedback.kind === 'ok' ? 'text-ink-2' : 'text-danger'
+              )}
             >
-              <span className="hosp-zone-label flex items-center gap-1">
-                {trainingOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                Training Scenarios
+              {importFeedback.kind === 'ok' ? (
+                <Check className="mt-px h-3.5 w-3.5 shrink-0 text-accent" />
+              ) : (
+                <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>
+                {importFeedback.kind === 'ok' ? importFeedback.text : `Could not import: ${importFeedback.text}`}
               </span>
-              <span className="text-[10.5px] font-mono text-slate-500">{syntheticCases.length}</span>
-            </button>
-            {trainingOpen && (
-              <div className="space-y-1">
-                {syntheticCases.map((c) => {
-                  const { primary, qualifier } = splitOcclusionLabel(c.occlusionLabel);
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => onSelectCase(c.id)}
-                      className={`${rowClass(activeCase.id === c.id)} px-2.5 py-1.5`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] font-semibold text-slate-100 leading-snug">
-                          {primary}
-                        </span>
-                        <span className="shrink-0 text-[9.5px] font-mono font-semibold px-1.5 py-[1px] rounded border border-[#324156] text-slate-400 bg-[#0c1017]">
-                          SIM
-                        </span>
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-400 truncate">
-                        {qualifier ? `${qualifier} · ` : ''}
-                        {c.patientAge}
-                        {c.patientSex} · NIHSS {c.nihss} · {c.archType}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {importedCases.length > 0 && (
-            <div>
-              <div className="px-0.5 mb-1.5 hosp-zone-label">Imported Scans</div>
-              <div className="space-y-1">
-                {importedCases.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => onSelectCase(c.id)}
-                    className={`${rowClass(activeCase.id === c.id)} px-2.5 py-1.5`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-slate-100 truncate">{c.title}</span>
-                      <span className="shrink-0 text-[9.5px] font-mono font-semibold px-1.5 py-[1px] rounded border border-[#2f6ea8]/60 text-[#8cc0ea] bg-[#142536]">
-                        IMPORT
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400 truncate">{c.occlusionLabel}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Import card */}
-        <div className="p-2.5 border-t border-[#252f3f] shrink-0">
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDraggingFile(true);
-            }}
-            onDragLeave={() => setIsDraggingFile(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setIsDraggingFile(false);
-              void handleFiles(e.dataTransfer.files);
-            }}
+            </p>
+          ) : null}
+          <Button
+            variant="ghost"
+            className="w-full !justify-start !px-2"
+            disabled={importBusy}
+            icon={
+              importBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />
+            }
             onClick={() => fileInputRef.current?.click()}
-            className={`rounded-md border border-dashed px-3 py-2 cursor-pointer transition-colors ${
-              isDraggingFile
-                ? 'border-[#5299d3] bg-[#1d3a56]/50'
-                : 'border-[#324156] bg-[#0e131a] hover:border-[#5299d3]'
-            }`}
+            title="Use your own scan: a DICOM series (.dcm), a NIfTI file (.nii, .nii.gz) or an angiogram picture (.png, .jpg, .webp). You can also drop files anywhere on this list."
           >
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept=".dcm,.nii,.nii.gz,.gz,.png,.jpg,.jpeg,.webp"
-              onChange={(e) => void handleFiles(e.target.files)}
-              className="hidden"
-            />
-            {importBusy ? (
-              <div className="flex items-center gap-2 text-[12px] text-slate-300">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Reading scan…
-              </div>
-            ) : (
-              <div className="flex items-center gap-2.5">
-                <Upload className="w-4 h-4 text-slate-400 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-[12px] font-semibold text-slate-200">Import hospital scan</div>
-                  <div className="text-[10.5px] text-slate-500">.dcm · .nii.gz · 2D angio image</div>
-                </div>
-              </div>
-            )}
-          </div>
-          <div className="mt-1.5 px-0.5">
-            <button
-              type="button"
-              onClick={() => void handleLoadSample()}
-              disabled={importBusy}
-              className="text-[11.5px] font-semibold text-[#8cc0ea] hover:text-white underline underline-offset-2 disabled:opacity-50"
-            >
-              Load sample real CTA (.nii.gz)
-            </button>
-            <div className="mt-0.5 text-[10px] text-slate-500">
-              TopCoW 2024 · University Hospital Zurich · CC BY-NC-SA 4.0
-            </div>
-          </div>
-          {importFeedback && (
-            <div
-              className={`mt-1.5 px-2 py-1.5 rounded text-[11px] border leading-snug ${
-                importFeedback.kind === 'ok'
-                  ? 'border-[#2d936c]/50 bg-[#10281f] text-[#8be0bd]'
-                  : 'border-[#cf4a4a]/50 bg-[#2a1517] text-[#f0a8a8]'
-              }`}
-            >
-              {importFeedback.text}
-            </div>
-          )}
+            {importBusy ? 'Reading scan…' : 'Import a scan…'}
+          </Button>
+          <p className="m-0 mt-1 px-2 text-12 text-ink-3">
+            Real scans: {TOPCOW_DATASET_SOURCE} · {TOPCOW_DATASET_LICENSE}
+          </p>
         </div>
+
+        {isDraggingFile ? (
+          <div className="nv-fade pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-panel bg-canvas/90 ring-[1.5px] ring-inset ring-accent">
+            <span className="flex items-center gap-2 text-14 font-medium text-ink-1">
+              <Upload className="h-4 w-4 text-accent" />
+              Drop the scan to import it
+            </span>
+          </div>
+        ) : null}
       </aside>
 
-      {/* CENTER: PACS MPR + 3D Twin Preview & Launch */}
-      <main className="flex-1 min-w-0 flex flex-col gap-1.5 p-1.5 overflow-hidden">
-        {/* Compact Patient Summary & Launch Bar */}
-        <div className="hosp-surface rounded-lg px-3.5 py-1.5 flex items-center justify-between gap-4 shrink-0">
+      {/* ------------------------------------------------------------------ */}
+      {/* Main: who the patient is, one Start button, then briefing or setup  */}
+      {/* ------------------------------------------------------------------ */}
+      <main className="flex min-w-0 flex-1 flex-col gap-3 pb-3 pl-1 pr-3">
+        <header className="flex shrink-0 items-center justify-between gap-4 pl-1">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-[14.5px] font-semibold text-slate-50 truncate">
-                {real
-                  ? `${activeCase.modality === 'TOF-MRA' ? 'Real 3T TOF-MRA' : 'Real Head CTA'} — ${previewCase.occlusionLabel}`
-                  : previewCase.occlusionLabel}
-              </h1>
-              {loadingActive && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8cc0ea] shrink-0" />}
-            </div>
-            <div className="mt-0.5 flex items-center gap-2 flex-wrap text-[11.5px] text-slate-400">
-              <span className="truncate">
-                {activeCase.patientAge}
-                {activeCase.patientSex} · NIHSS {activeCase.nihss} · ASPECTS {activeCase.aspectsScore} ·{' '}
-                {activeCase.archType === 'Custom' ? '' : `${activeCase.archType} arch · `}
-                Clot: <strong className="text-slate-200 font-semibold">{selectedNode?.segmentName ?? '—'}</strong>,{' '}
-                {clotLengthMm} mm, {firmnessLabel.toLowerCase()}
-              </span>
-              {clotModified && (
-                <button
-                  type="button"
-                  onClick={handleResetClot}
-                  title="Restore default occlusion site and clot parameters"
-                  className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded border border-[#324156] bg-[#19212e] hover:bg-[#222c3b] text-[10.5px] font-semibold text-[#8cc0ea] shrink-0"
-                >
-                  <RotateCcw className="w-2.5 h-2.5" />
-                  <span>Reset Clot</span>
-                </button>
-              )}
-            </div>
+            <h2 className="nv-display m-0 truncate" title={displayName}>
+              {displayName}
+            </h2>
+            <p className="m-0 mt-0.5 truncate text-14 text-ink-2">
+              {headerPatient} · <span title={NIHSS_TITLE}>NIHSS {headerNihss}</span> · {headerSource}
+            </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <div
-              role="group"
-              aria-label="Session mode"
-              title="Exam Mode hides 3D Twin, Proctor, Guidance, and live mTICI for realistic biplane testing"
-              className="flex items-center bg-[#0b0f15] border border-[#252f3f] rounded-md p-0.5 h-10"
-            >
-              <button
-                type="button"
-                onClick={() => setLaunchExamMode(false)}
-                className={`px-2.5 h-full rounded-[4px] text-[12px] font-semibold transition-colors ${
-                  !launchExamMode
-                    ? 'bg-[#233245] text-slate-100 border border-[#3a4d66]'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                }`}
+          <div className="flex shrink-0 items-center gap-2">
+            {launchMode === 'guided' ? (
+              <Button
+                variant="ghost"
+                icon={<Play className="h-4 w-4" />}
+                disabled={pending}
+                onClick={() => handleLaunch(true)}
+                title="Watch the whole procedure done for you. Press any control to take over."
               >
-                Practice
-              </button>
-              <button
-                type="button"
-                onClick={() => setLaunchExamMode(true)}
-                className={`px-2.5 h-full rounded-[4px] text-[12px] font-semibold transition-colors ${
-                  launchExamMode
-                    ? 'bg-[#2c210e] text-[#f3ca74] border border-[#d99b26]/70'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                }`}
-              >
-                Exam
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => onLaunchAngioSuite(previewCase, launchExamMode)}
-              disabled={loadingActive && loadingCaseId === activeCase.id}
-              className="hosp-btn hosp-btn-primary h-10 px-4 text-[13.5px] shrink-0"
+                Watch demo
+              </Button>
+            ) : null}
+            <Segmented
+              ariaLabel="How to run the case"
+              value={launchMode}
+              options={MODE_OPTIONS}
+              onChange={setLaunchMode}
+            />
+            <Button
+              variant="primary"
+              size="lg"
+              className="w-[164px]"
+              disabled={pending}
+              icon={pending ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined}
+              onClick={() => handleLaunch(false)}
             >
-              <span>Open in Angio Suite</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+              {pending ? 'Loading scan…' : 'Start case'}
+            </Button>
           </div>
-        </div>
+        </header>
 
-        {/* Compact 1-Line Pre-Op Anatomy Intelligence Strip */}
-        <div
-          title={`${preOp.recommendedStrategy} — ${preOp.difficultyNote}`}
-          className="h-6 shrink-0 px-3 rounded-md bg-[#0e131a] border border-[#252f3f] flex items-center justify-between gap-3 text-[11px] font-mono tabular-nums text-slate-300 select-none overflow-hidden"
-        >
-          <div className="flex items-center gap-2 min-w-0 truncate">
-            <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-[#8cc0ea] shrink-0">
-              Pre-Op
-            </span>
-            <span className="text-slate-600 shrink-0">|</span>
-            <span className="truncate">
-              <span className="text-slate-500">Arch:</span> {preOp.archType}
-              <span className="text-slate-600 mx-1.5">·</span>
-              <span className="text-slate-500">Siphon:</span> {preOp.siphonTortuosityGrade}
-              <span className="text-slate-600 mx-1.5">·</span>
-              <span className="text-slate-500">Caliber:</span> {preOp.targetCaliberMm.toFixed(1)} mm
-              <span className="text-slate-600 mx-1.5">·</span>
-              <span className="text-slate-500">Clot→Bif:</span> {preOp.clotToBifurcationMm.toFixed(1)} mm
-              <span className="text-slate-600 mx-1.5">·</span>
-              <span className="text-slate-500">Optimal Plane A:</span>{' '}
-              <span className="text-slate-100 font-semibold">{preOp.recommendedPlaneA.label}</span>
-            </span>
+        {/* First run only. Drawn above the header (order-first) but placed after it in the document,
+            so the Start case button is the first thing called "Start case" for keyboards and tools. */}
+        {!prefs.welcomed ? (
+          <div className="nv-rise order-first flex shrink-0 items-center gap-2 rounded-panel bg-accent/10 py-2.5 pl-4 pr-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-14 font-semibold text-ink-1">Welcome to NeuroVIST</div>
+              <p className="m-0 text-13 text-ink-2">
+                You will remove a blood clot from a brain artery. Press{' '}
+                <span className="font-medium text-ink-1">Start case</span> and follow the guidance bar: it
+                always shows the next step.
+              </p>
+            </div>
+            {onOpenHelp ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="hidden shrink-0 min-[1360px]:inline-flex"
+                onClick={onOpenHelp}
+              >
+                See the controls
+              </Button>
+            ) : null}
+            <IconButton
+              label="Dismiss welcome"
+              size="sm"
+              className="shrink-0"
+              onClick={() => updatePrefs({ welcomed: true })}
+            >
+              <X className="h-3.5 w-3.5" />
+            </IconButton>
           </div>
-          <span className="hidden xl:inline text-[10.5px] font-sans text-slate-400 shrink-0 truncate max-w-[235px]">
-            {preOp.recommendedStrategy}
+        ) : null}
+
+        <div className="flex h-[30px] shrink-0 items-center gap-3">
+          <Segmented ariaLabel="What to show" size="sm" value={view} options={VIEW_OPTIONS} onChange={setView} />
+          {view === 'setup' ? (
+            <span className="min-w-0 truncate text-13 text-ink-2">
+              Click an artery in any view to move the clot.
+            </span>
+          ) : null}
+          <span className="ml-auto flex shrink-0 items-center gap-2">
+            {clotModified && !pending ? (
+              <Chip title="The clot differs from the standard version of this case. Reset it in Scan & clot setup.">
+                Clot edited
+              </Chip>
+            ) : null}
+            {launchMode === 'exam' ? <Chip tone="warn">Exam: no hints, you are scored</Chip> : null}
           </span>
         </div>
 
-        {/* Unified Siemens syngo.via 3-Plane MPR Card */}
-        <div className="hosp-monitor rounded-lg flex flex-col flex-[1.08] min-h-0 overflow-hidden">
-          <div className="h-[34px] px-2.5 bg-[#0e131a] border-b border-[#252f3f] flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 min-w-0 font-mono text-[11px] text-slate-300">
-              <span className="font-sans text-[12px] font-semibold text-slate-100 shrink-0">
-                MPR
-              </span>
-              <span className="text-slate-600">|</span>
-              <span className="text-slate-300 shrink-0">{activeCase.volume.modality}</span>
-              <span className="hidden sm:inline text-slate-500 shrink-0 tabular-nums">
-                {activeCase.volume.dims.join('×')}
-              </span>
-              <span className="hidden md:inline text-slate-500 shrink-0 tabular-nums">
-                W:{Math.round(windowWidth)} L:{Math.round(windowLevel)}
-              </span>
-              {activeCase.volume.isRealScan && activeCase.volume.originalSpacing && (
-                <span
-                  className="hidden xl:inline px-1.5 py-[1px] rounded-sm bg-[#19212e] border border-[#263142] text-slate-300 text-[10px] shrink-0 tabular-nums"
-                  title={`Original clinical scanner spacing${
-                    activeCase.volume.originalDims ? ` (${activeCase.volume.originalDims.join('×')})` : ''
-                  }`}
-                >
-                  {formatSpacing(activeCase.volume.originalSpacing)}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div className="flex items-center bg-[#0b0f15] border border-[#252f3f] rounded p-0.5">
-                {WINDOW_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      setActivePresetId(preset.id);
-                      setWindowWidth(preset.width);
-                      setWindowLevel(preset.level);
-                    }}
-                    className={pillBtn(activePresetId === preset.id)}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+        <div
+          className={cx(
+            'relative grid min-h-0 flex-1 gap-2',
+            view === 'briefing' ? 'grid-cols-[minmax(0,1fr)_360px]' : 'grid-cols-[minmax(0,1fr)_320px]'
+          )}
+        >
+          {/* Images. The 3D view keeps its place in the tree in both views, so it never rebuilds. */}
+          <div className="flex min-h-0 min-w-0 flex-col gap-2">
+            {view === 'setup' ? (
+              <div key="planes" className="min-h-0 flex-[1.15]">
+                <MPRViewer
+                  volume={activeCase.volume}
+                  graph={workingGraph}
+                  clotNodeId={previewCase.initialClotNodeId}
+                  thresholdHu={segSettings.thresholdHu}
+                  windowWidth={windowWidth}
+                  windowLevel={windowLevel}
+                  showSegmentationOverlay={showSegOverlay}
+                  showMip={showMip}
+                  onSelectClotPoint={handleSelectMprPoint}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() => setShowMip((v) => !v)}
-                className={`hosp-btn h-6 px-2 text-[11px] ${showMip ? 'hosp-btn-active' : ''}`}
-              >
-                MIP
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSegOverlay((v) => !v)}
-                className={`hosp-btn h-6 px-2 text-[11px] ${showSegOverlay ? 'hosp-btn-active' : ''}`}
-              >
-                Vessels
-              </button>
+            ) : null}
+            <div key="twin" className="nv-well min-h-0 flex-1">
+              {twinMounted ? (
+                <VascularTwin3D
+                  clinicalCase={previewCase}
+                  clotNodeId={previewCase.initialClotNodeId}
+                  clotLengthMm={clotLengthMm}
+                  highlightThresholdHu={segSettings.thresholdHu}
+                  onSelectVesselNode={view === 'setup' ? setClotNodeId : undefined}
+                  className="h-full w-full"
+                />
+              ) : null}
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 p-1.5 overflow-hidden">
-            <MPRViewer
-              volume={activeCase.volume}
-              graph={workingGraph}
-              clotNodeId={previewCase.initialClotNodeId}
-              thresholdHu={segSettings.thresholdHu}
-              windowWidth={windowWidth}
-              windowLevel={windowLevel}
-              showSegmentationOverlay={showSegOverlay}
-              showMip={showMip}
-              onSelectClotPoint={handleSelectMprPoint}
-            />
-          </div>
-        </div>
+          {view === 'briefing' ? (
+            /* ---------- Briefing: three plain cards ---------- */
+            <div className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+              <BriefCard label="The problem">
+                <p className="m-0 text-14 text-ink-1">{problemLead}</p>
+                {problemDetail ? <p className="m-0 mt-2 text-13 text-ink-2">{problemDetail}</p> : null}
+              </BriefCard>
 
-        {/* 3D Vascular Twin Preview Card */}
-        <div className="hosp-monitor rounded-lg flex flex-col flex-[0.92] min-h-0 overflow-hidden">
-          <div className="h-7 px-2.5 bg-[#0e131a] border-b border-[#252f3f] flex items-center justify-between shrink-0">
-            <span className="text-[11.5px] font-semibold text-slate-300">
-              3D Cerebral Vasculature
-              <span className="ml-2 text-slate-500 font-normal">
-                Drag to rotate · Scroll to zoom · Click any artery to move occlusion
-              </span>
-            </span>
-            <span className="text-[11px] font-mono text-slate-500 tabular-nums shrink-0">
-              {workingGraph.orderedNodeIds.length} segments
-              {vesselVoxelCount !== null ? ` · ${vesselVoxelCount.toLocaleString()} vox` : ''}
-            </span>
-          </div>
-          <div className="flex-1 min-h-0 relative overflow-hidden">
-            <VascularTwin3D
-              clinicalCase={previewCase}
-              clotNodeId={previewCase.initialClotNodeId}
-              clotLengthMm={clotLengthMm}
-              highlightThresholdHu={segSettings.thresholdHu}
-              onSelectVesselNode={(nodeId: string) => setClotNodeId(nodeId)}
-              className="w-full h-full"
-            />
-          </div>
-        </div>
+              <BriefCard label="The plan">
+                <p className="m-0 text-14 font-medium text-ink-1">{strategy.name}</p>
+                <p className="m-0 mt-1 text-13 text-ink-2">{strategy.summary}</p>
+                <p className="m-0 mt-2 text-13 text-ink-2" title={preOp.difficultyNote}>
+                  {plainTip(preOp)}
+                </p>
+              </BriefCard>
 
-        {/* Advanced Segmentation & Thrombus Setup (collapsed by default) */}
-        <div className="relative hosp-surface rounded-lg shrink-0">
-          <button
-            type="button"
-            onClick={() => setAdvancedOpen((v) => !v)}
-            className="w-full h-8 px-3 flex items-center justify-between text-left hover:bg-[#161d29] transition-colors rounded-lg"
-          >
-            <span className="flex items-center gap-1.5 text-[12px] font-semibold text-slate-300">
-              {advancedOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-              Advanced segmentation &amp; thrombus setup
-            </span>
-            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-              {clotLengthMm} mm · {firmnessLabel}
-            </span>
-          </button>
+              <BriefCard
+                label="Anatomy at a glance"
+                title={`Recommended X-ray angle: ${preOp.recommendedPlaneA.label}. Clot to the nearest fork upstream: ${preOp.clotToBifurcationMm.toFixed(1)} mm.`}
+              >
+                <dl className="m-0">
+                  <GlanceRow
+                    label="Aortic arch"
+                    value={`${ARCH_PLAIN[preOp.archType]} · ${preOp.archType}`}
+                    title="How steeply the neck arteries leave the aorta. Steeper arches are harder to climb."
+                  />
+                  <GlanceRow
+                    label={clotInPosterior ? 'Vertebral bends' : 'Carotid bends'}
+                    value={`${BEND_PLAIN[preOp.siphonTortuosityGrade]} · ${preOp.siphonTortuosityGrade}`}
+                    title={`How sharply the artery curves on the way to the clot (tortuosity index ${preOp.siphonTortuosityIndex.toFixed(2)}).`}
+                  />
+                  <GlanceRow label="Artery width at the clot" value={`${preOp.targetCaliberMm.toFixed(1)} mm`} />
+                  <GlanceRow
+                    label="Clot length and type"
+                    value={`${clotLengthMm} mm · ${firmness.label.toLowerCase()}`}
+                    title={firmness.hint}
+                  />
+                </dl>
+              </BriefCard>
+            </div>
+          ) : (
+            /* ---------- Scan & clot setup: everything adjustable, in one column ---------- */
+            <div className="nv-card flex min-h-0 flex-col gap-5 overflow-y-auto p-4">
+              <SettingsSection
+                label="Clot"
+                right={
+                  clotModified ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleResetClot}
+                      title="Put the clot back where this case normally has it, with its usual length and firmness"
+                    >
+                      Reset clot
+                    </Button>
+                  ) : null
+                }
+              >
+                <div
+                  className="mb-4 flex items-baseline justify-between gap-3 text-13"
+                  title={
+                    selectedNode
+                      ? `Artery ${(selectedNode.radius * 2).toFixed(1)} mm wide here. The clot covers ${coveredClotNodes.length} vessel points.`
+                      : undefined
+                  }
+                >
+                  <span className="shrink-0 text-ink-2">Location</span>
+                  <span className="min-w-0 truncate font-medium text-ink-1">
+                    {selectedNode?.segmentName ?? 'Not placed'}
+                  </span>
+                </div>
+                <SliderRow
+                  label="Length"
+                  valueLabel={`${clotLengthMm} mm`}
+                  min={8}
+                  max={24}
+                  step={1}
+                  value={clotLengthMm}
+                  onChange={setClotLengthMm}
+                />
+                <div className="mb-2 mt-4 text-13 text-ink-2">Firmness</div>
+                <Segmented
+                  ariaLabel="Clot firmness"
+                  fullWidth
+                  value={clotFirmness}
+                  options={FIRMNESS_OPTIONS}
+                  onChange={setClotFirmness}
+                />
+                <p className="m-0 mt-2 text-12 text-ink-3">{firmness.hint}</p>
+              </SettingsSection>
 
-          {advancedOpen && (
-            <div className="absolute bottom-full left-0 right-0 mb-1.5 z-20 px-4 pb-3 pt-1 grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-3 rounded-lg bg-[#11161f] border border-[#324156] shadow-[0_-8px_30px_rgba(0,0,0,0.55)] max-h-[260px] overflow-y-auto">
-              {/* Segmentation */}
-              <div className="space-y-2.5 pt-2">
-                <div className="hosp-zone-label">Vessel Segmentation</div>
-                <div>
-                  <div className="flex justify-between text-[12px] mb-1">
-                    <span className="text-slate-400">
-                      {activeCase.modality === 'TOF-MRA' ? 'Signal threshold' : 'HU threshold'}
-                    </span>
-                    <span className="font-mono text-slate-200 tabular-nums">
-                      {Math.round(segSettings.thresholdHu)}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
+              <SettingsSection label="Scan display">
+                <Segmented
+                  ariaLabel="What the scan brightness is tuned to show"
+                  fullWidth
+                  size="sm"
+                  value={activePresetId}
+                  options={WINDOW_OPTIONS}
+                  onChange={(id) => {
+                    const preset = WINDOW_PRESETS.find((p) => p.id === id);
+                    if (!preset) return;
+                    setActivePresetId(preset.id);
+                    setWindowWidth(preset.width);
+                    setWindowLevel(preset.level);
+                  }}
+                />
+                <div className="mt-1">
+                  <SwitchRow
+                    label="Thick slab"
+                    hint="Blends neighbouring slices so arteries are easier to follow"
+                    checked={showMip}
+                    onChange={setShowMip}
+                  />
+                  <SwitchRow
+                    label="Show vessels"
+                    hint="Colours the detected arteries on the scan"
+                    checked={showSegOverlay}
+                    onChange={setShowSegOverlay}
+                  />
+                </div>
+                <p className="m-0 mt-1 text-12 text-ink-3" title={scanLineTitle}>
+                  {scanLine}
+                </p>
+              </SettingsSection>
+
+              <details className="group">
+                <summary className="flex h-7 cursor-pointer list-none items-center gap-1.5 text-12 font-medium text-ink-3 transition-colors hover:text-ink-1 [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="h-3.5 w-3.5 transition-transform duration-150 group-open:rotate-90" />
+                  Vessel detection (advanced)
+                </summary>
+                <div className="space-y-4 pt-3">
+                  <SliderRow
+                    label={isMra ? 'Signal threshold' : 'Brightness threshold'}
+                    valueLabel={`${Math.round(segSettings.thresholdHu)}${isMra ? '' : ' HU'}`}
                     min={threshMin}
                     max={threshMax}
                     step={5}
                     value={clampedThreshold}
-                    onChange={(e) => setSegSettings((p) => ({ ...p, thresholdHu: Number(e.target.value) }))}
-                    className="cath-slider"
+                    onChange={(v) => setSegSettings((p) => ({ ...p, thresholdHu: v }))}
                   />
-                </div>
-                <div>
-                  <div className="flex justify-between text-[12px] mb-1">
-                    <span className="text-slate-400">Min vessel radius</span>
-                    <span className="font-mono text-slate-200 tabular-nums">
-                      {segSettings.minBranchRadiusMm.toFixed(1)} mm
-                    </span>
-                  </div>
-                  <input
-                    type="range"
+                  <SliderRow
+                    label="Smallest vessel to keep"
+                    valueLabel={`${segSettings.minBranchRadiusMm.toFixed(1)} mm`}
                     min={0.4}
                     max={2.0}
                     step={0.1}
                     value={segSettings.minBranchRadiusMm}
-                    onChange={(e) =>
-                      setSegSettings((p) => ({ ...p, minBranchRadiusMm: Number(e.target.value) }))
-                    }
-                    className="cath-slider"
+                    onChange={(v) => setSegSettings((p) => ({ ...p, minBranchRadiusMm: v }))}
                   />
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <label className="flex items-center gap-2 text-[12px] text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={segSettings.skullStripEnabled}
-                      onChange={() =>
-                        setSegSettings((p) => ({ ...p, skullStripEnabled: !p.skullStripEnabled }))
-                      }
-                      className="accent-[#2f6ea8] w-3.5 h-3.5"
-                    />
-                    Remove skull
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleResegment}
-                    className="hosp-btn h-8 px-3 text-[12px]"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Re-segment
-                  </button>
-                </div>
-                {resegmentNotice && (
-                  <div className="text-[11.5px] font-mono text-slate-400">{resegmentNotice}</div>
-                )}
-              </div>
-
-              {/* Thrombus */}
-              <div className="space-y-2.5 pt-2">
-                <div className="hosp-zone-label">Thrombus</div>
-                <div className="text-[12px] text-slate-400">
-                  Target artery:{' '}
-                  <span className="text-slate-100 font-semibold">{selectedNode?.segmentName ?? '—'}</span>
-                  {selectedNode && (
-                    <span className="text-slate-500">
-                      {' '}
-                      · lumen {(selectedNode.radius * 2).toFixed(1)} mm · {coveredClotNodes.length} segments
-                    </span>
-                  )}
-                </div>
-                <div>
-                  <div className="flex justify-between text-[12px] mb-1">
-                    <span className="text-slate-400">Clot length</span>
-                    <span className="font-mono text-slate-200 tabular-nums">{clotLengthMm} mm</span>
+                  <SwitchRow
+                    label="Remove skull"
+                    hint="Ignores bone so it is not mistaken for vessels"
+                    checked={segSettings.skullStripEnabled}
+                    onChange={(next) => setSegSettings((p) => ({ ...p, skullStripEnabled: next }))}
+                  />
+                  <div>
+                    <Button
+                      className="w-full"
+                      icon={<RefreshCw className="h-4 w-4" />}
+                      onClick={handleResegment}
+                      title="Rebuild the artery tree from the scan with these settings"
+                    >
+                      Re-detect vessels
+                    </Button>
+                    <p className="m-0 mt-2 text-12 text-ink-3">
+                      {resegmentNotice ??
+                        `${workingGraph.orderedNodeIds.length.toLocaleString()} vessel points${
+                          vesselVoxelCount !== null ? ` in ${vesselVoxelCount.toLocaleString()} voxels` : ''
+                        }.`}
+                    </p>
                   </div>
-                  <input
-                    type="range"
-                    min={8}
-                    max={24}
-                    step={1}
-                    value={clotLengthMm}
-                    onChange={(e) => setClotLengthMm(Number(e.target.value))}
-                    className="cath-slider cath-slider-rose"
-                  />
-                </div>
-                <div>
-                  <div className="text-[12px] text-slate-400 mb-1">Clot firmness</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {FIRMNESS_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        title={opt.hint}
-                        onClick={() => setClotFirmness(opt.value)}
-                        className={`hosp-btn h-8 px-1 text-[11.5px] ${
-                          clotFirmness === opt.value ? 'hosp-btn-active' : ''
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                  <div>
+                    <Button
+                      variant="ghost"
+                      className="w-full"
+                      disabled={importBusy}
+                      icon={importBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : undefined}
+                      onClick={() => void handleLoadSample()}
+                      title="Downloads a sample head CT (.nii.gz) and imports it the same way as your own scan"
+                    >
+                      Load sample scan
+                    </Button>
+                    <p className="m-0 mt-2 text-12 text-ink-3">
+                      Imports a real head CT as a new case under Your scans.
+                    </p>
                   </div>
                 </div>
-              </div>
+              </details>
             </div>
           )}
+
+          {pending ? (
+            <div
+              role="status"
+              className="nv-fade absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 rounded-panel bg-canvas"
+            >
+              <Loader2 className="h-6 w-6 animate-spin text-ink-2" />
+              <div className="text-center">
+                <div className="text-14 font-medium text-ink-1">Loading the scan…</div>
+                <div className="mt-0.5 text-13 text-ink-3">Real patient scans take a few seconds.</div>
+              </div>
+            </div>
+          ) : null}
         </div>
       </main>
     </div>

@@ -1,12 +1,38 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronUp, Droplets, RotateCcw, RotateCw } from 'lucide-react';
-import type { ClinicalCase, DeviceId, SimulationState } from '../types/simulation';
+/**
+ * The control dock: where the user's hands are.
+ *
+ * Three calm groups, left to right: Devices (pick one) · Move (push, pull, steer it) ·
+ * Actions (take pictures, treat). Everything else lives in the More panel.
+ * The coach points at a control here by passing its `CoachTarget` in `highlight`.
+ */
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Minus,
+  Play,
+  Plus,
+  RotateCcw,
+  RotateCw,
+} from 'lucide-react';
+import type { ClinicalCase, DeviceId, SimulationState, VesselNode } from '../types/simulation';
+import { ACTION_META, DEVICE_META, DEVICE_ORDER } from '../data/glossary';
+import type { CoachTarget } from './procedureTypes';
+import { Button, Kbd, SectionLabel, cx } from './ui';
 
 export interface VistControlDeckProps {
   clinicalCase: ClinicalCase;
   simState: SimulationState;
-  cArmOpen: boolean;
-  onToggleCArm: () => void;
+  /** Controls the coach wants pressed next; each gets the `nv-next` highlight. */
+  highlight?: ReadonlyArray<CoachTarget>;
+  /** Adds the speed lever, small-step buttons and the manual X-ray pedal. */
+  precision?: boolean;
+  /** True once an angiogram has been recorded and can be replayed. */
+  canReplay?: boolean;
+  onReplay?: () => void;
+  replayActive?: boolean;
   onSelectDevice: (deviceId: DeviceId) => void;
   onSetManualAdvanceSpeed: (speedMmPerSec: number) => void;
   onStepAdvanceMm: (deltaMm: number) => void;
@@ -23,61 +49,268 @@ export interface VistControlDeckProps {
   onTogglePushFluff?: () => void;
 }
 
-const DEVICE_ORDER: Array<{ id: DeviceId; key: string; label: string; spec: string }> = [
-  {
-    id: 'bgc',
-    key: '1',
-    label: '8F BGC',
-    spec: 'FlowGate2 8F · 2.7 mm OD — Proximal flow arrest',
-  },
-  {
-    id: 'aspiration',
-    key: '2',
-    label: '6F Asp',
-    spec: 'SOFIA Plus 6F · 2.1 mm OD — Distal aspiration',
-  },
-  {
-    id: 'microcatheter',
-    key: '3',
-    label: 'Micro',
-    spec: 'Phenom 21 · 0.7 mm OD — Microcatheter',
-  },
-  {
-    id: 'microwire',
-    key: '4',
-    label: '0.014″ Wire',
-    spec: 'Synchro-2 0.014″ — Steerable J-tip wire',
-  },
-  {
-    id: 'stentriever',
-    key: '5',
-    label: 'Stent',
-    spec: 'Solitaire X 4×20 mm — Stentriever',
-  },
-];
+/* -------------------------------------------------------------------------- */
+/* Tuning (unchanged from the previous console)                                */
+/* -------------------------------------------------------------------------- */
 
-const DEVICE_LABELS: Record<DeviceId, string> = {
-  bgc: '8F BGC',
-  aspiration: '6F Asp',
-  microcatheter: 'Micro',
-  microwire: '0.014″ Wire',
-  stentriever: 'Stent',
+const BUTTON_ADVANCE_MM_PER_SEC = 20;
+const LEVER_MAX_MM_PER_SEC = 28;
+const LEVER_DEAD_ZONE = 0.08;
+const STEP_MM = 2.5;
+const STEER_TAP_MS = 180;
+const STEER_TAP_DEG = 15;
+const STEER_HOLD_DEG_PER_SEC = 140;
+const FORCE_MAX_N = 25;
+const FORCE_CAUTION_N = 8;
+const FORCE_HAZARD_N = 15;
+
+/** Where a long device name may break when its button is narrow (soft hyphen). */
+const DEVICE_NAME_BREAKS: Partial<Record<DeviceId, string>> = {
+  microcatheter: 'Micro\u00ADcatheter',
 };
 
-/** Short anatomical label for console rows ("R-MCA M1" stays as-is, long names are trimmed). */
-function shortSegment(name: string | undefined): string {
-  if (!name) return 'Access';
-  return name.length > 16 ? `${name.slice(0, 15)}…` : name;
+const CARD = 'nv-card flex min-h-0 min-w-0 flex-col p-3';
+const CARD_HEADER = 'h-5 shrink-0';
+
+function tooltip(meta: { hint: string; clinical: string }, extra?: string): string {
+  return `${meta.hint}${extra ? ` ${extra}` : ''} (${meta.clinical})`;
 }
 
-const ZONE_HDR =
-  'text-[9.5px] font-semibold uppercase tracking-[0.08em] text-slate-500 leading-none select-none';
+/* -------------------------------------------------------------------------- */
+/* Held-key mirror: the dock button lights up while its key is down            */
+/* -------------------------------------------------------------------------- */
+
+type HeldKey = 'advance' | 'retract' | 'steerLeft' | 'steerRight' | 'contrast' | 'xray';
+
+const NO_KEYS: ReadonlySet<HeldKey> = new Set<HeldKey>();
+
+function heldKeyFor(e: KeyboardEvent): HeldKey | null {
+  if (e.code === 'Space') return 'xray';
+  switch (e.key.toLowerCase()) {
+    case 'w':
+    case 'arrowup':
+      return 'advance';
+    case 's':
+    case 'arrowdown':
+      return 'retract';
+    case 'a':
+    case 'arrowleft':
+      return 'steerLeft';
+    case 'd':
+    case 'arrowright':
+      return 'steerRight';
+    case 'c':
+      return 'contrast';
+    default:
+      return null;
+  }
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+/** Purely visual: which hold keys are down right now (the parent owns what they do). */
+function useHeldKeys(): ReadonlySet<HeldKey> {
+  const [held, setHeld] = useState<ReadonlySet<HeldKey>>(NO_KEYS);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+      const key = heldKeyFor(e);
+      if (!key) return;
+      setHeld((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      const key = heldKeyFor(e);
+      if (!key) return;
+      setHeld((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    };
+    const onBlur = () => setHeld((prev) => (prev.size === 0 ? prev : NO_KEYS));
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  return held;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Hold button                                                                 */
+/* -------------------------------------------------------------------------- */
+
+interface HoldButtonProps
+  extends Omit<
+    React.ButtonHTMLAttributes<HTMLButtonElement>,
+    | 'onClick'
+    | 'onPointerDown'
+    | 'onPointerUp'
+    | 'onPointerCancel'
+    | 'onPointerLeave'
+    | 'onLostPointerCapture'
+    | 'onKeyDown'
+    | 'onKeyUp'
+    | 'onBlur'
+    | 'onContextMenu'
+  > {
+  onHoldStart: () => void;
+  /** `committed` is true for a normal release and false when the press was interrupted. */
+  onHoldEnd: (committed: boolean) => void;
+  /** Show the pressed look from outside, e.g. while the matching key is held. */
+  held?: boolean;
+}
+
+/**
+ * A press-and-hold control that cannot stick. It captures the pointer, so the release
+ * arrives even if the finger or cursor has left the button, and it always ends the hold
+ * exactly once: on pointer up, pointer cancel, lost capture, window blur or unmount.
+ * Its size never depends on the pressed state. Enter works as a hold for keyboard users.
+ */
+function HoldButton({ onHoldStart, onHoldEnd, held, className, children, ...rest }: HoldButtonProps) {
+  // Pointer id of the press in progress, 'key' for an Enter hold, null when idle.
+  const sourceRef = useRef<number | 'key' | null>(null);
+  const startRef = useRef(onHoldStart);
+  startRef.current = onHoldStart;
+  const endRef = useRef(onHoldEnd);
+  endRef.current = onHoldEnd;
+  const [pressed, setPressed] = useState(false);
+
+  const begin = (source: number | 'key'): boolean => {
+    if (sourceRef.current !== null) return false;
+    sourceRef.current = source;
+    setPressed(true);
+    startRef.current();
+    return true;
+  };
+
+  const finish = (committed: boolean) => {
+    if (sourceRef.current === null) return;
+    sourceRef.current = null;
+    setPressed(false);
+    endRef.current(committed);
+  };
+  const finishRef = useRef(finish);
+  finishRef.current = finish;
+
+  useEffect(() => {
+    const onWindowBlur = () => finishRef.current(false);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('blur', onWindowBlur);
+      if (sourceRef.current !== null) {
+        sourceRef.current = null;
+        endRef.current(false);
+      }
+    };
+  }, []);
+
+  return (
+    <button
+      type="button"
+      {...rest}
+      className={cx('nv-btn touch-none', (pressed || held) && '!bg-line-strong', className)}
+      onPointerDown={(e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (!begin(e.pointerId)) return;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // No capture available: onPointerLeave below ends the hold instead.
+        }
+      }}
+      onPointerUp={(e) => {
+        if (sourceRef.current === e.pointerId) finish(true);
+      }}
+      onPointerCancel={(e) => {
+        if (sourceRef.current === e.pointerId) finish(false);
+      }}
+      onLostPointerCapture={(e) => {
+        if (sourceRef.current === e.pointerId) finish(false);
+      }}
+      onPointerLeave={(e) => {
+        // With capture the pointer never "leaves"; this only matters if capture failed.
+        if (sourceRef.current === e.pointerId && !e.currentTarget.hasPointerCapture(e.pointerId)) {
+          finish(false);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.repeat) {
+          e.preventDefault();
+          begin('key');
+        }
+      }}
+      onKeyUp={(e) => {
+        if (e.key === 'Enter' && sourceRef.current === 'key') finish(true);
+      }}
+      onBlur={() => {
+        if (sourceRef.current === 'key') finish(false);
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {children}
+    </button>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Action button face: label + key cap, with an optional state line underneath  */
+/* -------------------------------------------------------------------------- */
+
+const ACTION_BUTTON = 'h-auto min-w-0 flex-col items-stretch justify-center !gap-0 px-2.5 text-left';
+
+function ActionFace({
+  label,
+  shortcut,
+  state,
+  stateClass,
+  labelClass,
+}: {
+  label: string;
+  shortcut: string;
+  state?: React.ReactNode;
+  stateClass?: string;
+  labelClass?: string;
+}) {
+  return (
+    <>
+      <span className="relative flex w-full items-center justify-between gap-1.5">
+        <span className={cx('min-w-0 truncate text-13 font-medium leading-5', labelClass)}>{label}</span>
+        <Kbd>{shortcut}</Kbd>
+      </span>
+      {state ? (
+        <span className={cx('relative w-full truncate text-12 font-normal leading-4', stateClass ?? 'text-ink-2')}>
+          {state}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Dock                                                                        */
+/* -------------------------------------------------------------------------- */
 
 export const VistControlDeck: React.FC<VistControlDeckProps> = ({
   clinicalCase,
   simState,
-  cArmOpen,
-  onToggleCArm,
+  highlight,
+  precision = false,
+  canReplay = false,
+  onReplay,
+  replayActive = false,
   onSelectDevice,
   onSetManualAdvanceSpeed,
   onStepAdvanceMm,
@@ -94,22 +327,20 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
   onTogglePushFluff,
 }) => {
   const { coaxial, contrast, thrombus } = simState;
-  const activeDev = coaxial.devices[coaxial.activeDevice];
-  const wireActive = coaxial.activeDevice === 'microwire';
-  const aspActive = coaxial.activeDevice === 'aspiration';
-  const dialActive = wireActive || aspActive;
+  const graph = clinicalCase.graph;
+  const activeId = coaxial.activeDevice;
+  const activeDev = coaxial.devices[activeId];
+  const wireActive = activeId === 'microwire';
+  const aspActive = activeId === 'aspiration';
+  const steerActive = wireActive || aspActive;
+  const isExam = Boolean(simState.examMode);
 
-  // Spring-return linear shuttle (-1..+1)
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
-  const [throttle, setThrottle] = useState(0);
+  const heldKeys = useHeldKeys();
+  const isNext = (target: CoachTarget): boolean => Boolean(highlight?.includes(target));
 
-  // Rotary torque dial
-  const dialRef = useRef<SVGSVGElement | null>(null);
-  const lastDialAngleRef = useRef<number | null>(null);
+  /* ---------- Steering: tap (<180 ms) = crisp 15° nudge, hold = smooth spin ---------- */
 
-  // Tap (<180ms -> crisp 15° nudge) vs press-and-hold (>=180ms -> smooth 140°/s spin) for A / D buttons
-  const torquePressRef = useRef<{
+  const steerPressRef = useRef<{
     dir: -1 | 1;
     downAt: number;
     timer: number | null;
@@ -118,65 +349,43 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
 
   useEffect(() => {
     return () => {
-      if (torquePressRef.current?.timer != null) {
-        window.clearTimeout(torquePressRef.current.timer);
-      }
+      if (steerPressRef.current?.timer != null) window.clearTimeout(steerPressRef.current.timer);
     };
   }, []);
 
-  const handleTorqueBtnDown = (dir: -1 | 1) => {
-    if (torquePressRef.current?.timer != null) {
-      window.clearTimeout(torquePressRef.current.timer);
-    }
+  const handleSteerDown = (dir: -1 | 1) => {
+    if (steerPressRef.current?.timer != null) window.clearTimeout(steerPressRef.current.timer);
     const rec = {
       dir,
       downAt: performance.now(),
       timer: window.setTimeout(() => {
-        if (torquePressRef.current === rec) {
+        if (steerPressRef.current === rec) {
           rec.holding = true;
-          onSetManualTorqueSpeed(dir * 140);
+          onSetManualTorqueSpeed(dir * STEER_HOLD_DEG_PER_SEC);
         }
-      }, 180),
+      }, STEER_TAP_MS),
       holding: false,
     };
-    torquePressRef.current = rec;
+    steerPressRef.current = rec;
   };
 
-  const handleTorqueBtnUp = (dir: -1 | 1, commitTap: boolean) => {
-    const rec = torquePressRef.current;
-    torquePressRef.current = null;
-    if (rec?.timer != null) {
-      window.clearTimeout(rec.timer);
-    }
+  const handleSteerUp = (dir: -1 | 1, commitTap: boolean) => {
+    const rec = steerPressRef.current;
+    steerPressRef.current = null;
+    if (rec?.timer != null) window.clearTimeout(rec.timer);
     if (rec?.holding) {
       onSetManualTorqueSpeed(0);
-    } else if (commitTap && rec && rec.dir === dir && performance.now() - rec.downAt < 180) {
-      onRotateTorqueDelta(dir * 15);
+    } else if (commitTap && rec && rec.dir === dir && performance.now() - rec.downAt < STEER_TAP_MS) {
+      onRotateTorqueDelta(dir * STEER_TAP_DEG);
     } else {
       onSetManualTorqueSpeed(0);
     }
   };
 
-  const updateThrottle = useCallback(
-    (clientX: number) => {
-      const el = trackRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const rel = ((clientX - rect.left) / rect.width) * 2 - 1;
-      const clamped = Math.max(-1, Math.min(1, rel));
-      const v = Math.abs(clamped) < 0.08 ? 0 : clamped;
-      setThrottle(v);
-      onSetManualAdvanceSpeed(v * 28);
-    },
-    [onSetManualAdvanceSpeed]
-  );
+  /* ---------- Steering dial (drag to rotate) ---------- */
 
-  const releaseThrottle = () => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    setThrottle(0);
-    onSetManualAdvanceSpeed(0);
-  };
+  const dialRef = useRef<SVGSVGElement | null>(null);
+  const lastDialAngleRef = useRef<number | null>(null);
 
   const pointerAngle = (clientX: number, clientY: number): number | null => {
     const svg = dialRef.current;
@@ -185,35 +394,75 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
     return (Math.atan2(clientY - (r.top + r.height / 2), clientX - (r.left + r.width / 2)) * 180) / Math.PI;
   };
 
-  // Force bar
-  const forceN = Math.max(0, Math.min(25, coaxial.hapticForceN));
-  const forceHazard = activeDev.buckling || forceN >= 15;
-  const forceColor = forceHazard ? '#dc2626' : forceN >= 8 ? '#d99b26' : '#6b7a90';
-  const vesselShift = simState.deformation?.maxShiftMm ?? 0;
+  const releaseDial = () => {
+    lastDialAngleRef.current = null;
+  };
 
-  // Thrombectomy states & truthful Deploy Stent readiness
+  /* ---------- Speed lever (precision): spring-return, -1..+1 ---------- */
+
+  const leverRef = useRef<HTMLDivElement | null>(null);
+  const leverDraggingRef = useRef(false);
+  const [lever, setLever] = useState(0);
+
+  const updateLever = (clientX: number) => {
+    const el = leverRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const rel = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const clamped = Math.max(-1, Math.min(1, rel));
+    const v = Math.abs(clamped) < LEVER_DEAD_ZONE ? 0 : clamped;
+    setLever(v);
+    onSetManualAdvanceSpeed(v * LEVER_MAX_MM_PER_SEC);
+  };
+
+  const releaseLever = () => {
+    if (!leverDraggingRef.current) return;
+    leverDraggingRef.current = false;
+    setLever(0);
+    onSetManualAdvanceSpeed(0);
+  };
+
+  // Turning precision controls off while the lever is held must not leave the device moving.
+  const releaseLeverRef = useRef(releaseLever);
+  releaseLeverRef.current = releaseLever;
+  useEffect(() => {
+    if (!precision) releaseLeverRef.current();
+    return () => releaseLeverRef.current();
+  }, [precision]);
+
+  /* ---------- Force ---------- */
+
+  const forceN = Math.max(0, Math.min(FORCE_MAX_N, coaxial.hapticForceN));
+  const forceHazard = activeDev.buckling || forceN >= FORCE_HAZARD_N;
+  const forceCaution = !forceHazard && forceN >= FORCE_CAUTION_N;
+  const forceFill = cx(
+    'h-full rounded-full transition-[width] duration-75',
+    forceHazard ? 'bg-danger nv-alarm' : forceCaution ? 'bg-warn' : 'bg-ink-3'
+  );
+  const forceWidth = `${Math.max(2, (forceN / FORCE_MAX_N) * 100)}%`;
+
+  /* ---------- Suction and stent states ---------- */
+
   const vacuumAbs = Math.min(29, Math.abs(coaxial.vacuumInHg));
-  const aspMode = coaxial.aspirationMode ?? 'static';
-  const isCyclicAsp = aspMode === 'cyclic';
+  const pulsed = (coaxial.aspirationMode ?? 'static') === 'cyclic';
   const ingestPct = Math.round(Math.max(0, Math.min(1, coaxial.clotIngestionFrac ?? 0)) * 100);
-  const rimLocked = coaxial.aspirationPumpOn && Boolean(coaxial.aspirationRimLocked) && !isCyclicAsp;
-  const corked =
-    coaxial.aspirationPumpOn &&
-    !rimLocked &&
-    (ingestPct >= 95 || (vacuumAbs >= 24 && ingestPct <= 8));
-  const showAspModePill = coaxial.aspirationPumpOn && Boolean(onToggleAspirationMode);
-  const integrationPct = Math.round(Math.max(0, Math.min(1, coaxial.stentIntegration)) * 100);
-  const stentDeployed = coaxial.stentrieverDeployed > 0.5;
-  const clotExtracted = thrombus.status === 'extracted';
-  const showPushFluff = stentDeployed && !clotExtracted && Boolean(onTogglePushFluff);
-  const pushFluffOn = Boolean(coaxial.stentPushFluff);
-  const isExam = Boolean(simState.examMode);
+  const clotStuck = coaxial.aspirationPumpOn && Boolean(coaxial.aspirationRimLocked) && !pulsed;
+  const clotCaptured =
+    coaxial.aspirationPumpOn && !clotStuck && (ingestPct >= 95 || (vacuumAbs >= 24 && ingestPct <= 8));
+  const showPulsed = coaxial.aspirationPumpOn && Boolean(onToggleAspirationMode);
 
+  const gripPct = Math.round(Math.max(0, Math.min(1, coaxial.stentIntegration)) * 100);
+  const stentDeployed = coaxial.stentrieverDeployed > 0.5;
+  const clotRemoved = thrombus.status === 'extracted';
+  const showFirmGrip = stentDeployed && !clotRemoved && Boolean(onTogglePushFluff);
+  const firmGripOn = Boolean(coaxial.stentPushFluff);
+
+  // Is the microcatheter across (or right at) the clot, so the stent can open inside it?
   const mcDev = coaxial.devices.microcatheter;
-  const mcTipNode = clinicalCase.graph.nodes[mcDev.tipNodeId];
-  const clotAnchorNode = clinicalCase.graph.nodes[thrombus.anchorNodeId];
-  let mcReadyAtClot = false;
-  if (mcDev.inserted && mcTipNode && clotAnchorNode && !clotExtracted) {
+  const mcTipNode = graph.nodes[mcDev.tipNodeId];
+  const clotAnchorNode = graph.nodes[thrombus.anchorNodeId];
+  let stentReady = false;
+  if (mcDev.inserted && mcTipNode && clotAnchorNode && !clotRemoved) {
     const dist3d = Math.hypot(
       mcDev.tipPosition.x - clotAnchorNode.position.x,
       mcDev.tipPosition.y - clotAnchorNode.position.y,
@@ -223,239 +472,285 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
       mcDev.pathNodeIds.includes(thrombus.anchorNodeId) ||
       (mcTipNode.territory === clotAnchorNode.territory &&
         mcTipNode.arcLengthFromRoot >= clotAnchorNode.arcLengthFromRoot - 14);
-    mcReadyAtClot = dist3d <= 14 || crossedOnBranch;
+    stentReady = dist3d <= 14 || crossedOnBranch;
   }
 
-  let stentStatusText = 'Cross clot first';
-  let stentStatusCls = 'text-slate-400';
-  if (clotExtracted) {
-    stentStatusText = 'Extracted ✓';
-    stentStatusCls = 'text-[#6ee7b7] font-semibold';
-  } else if (stentDeployed && integrationPct >= 85) {
-    stentStatusText = showPushFluff ? 'Ready · Pull (S)' : 'Integrated — Pull (S)';
-    stentStatusCls = 'text-[#6ee7b7] font-semibold';
+  let stentState = 'Cross the clot first';
+  let stentStateClass = 'text-ink-3';
+  let stentMuted = !stentDeployed;
+  if (clotRemoved) {
+    stentState = 'Clot removed';
+    stentStateClass = 'text-accent';
+  } else if (stentDeployed && gripPct >= 85) {
+    stentState = 'Gripped — pull back';
+    stentStateClass = 'text-accent';
   } else if (stentDeployed) {
-    stentStatusText = showPushFluff ? `Integ. ${integrationPct}%` : `Integrating ${integrationPct}%`;
-    stentStatusCls = 'text-slate-100';
-  } else if (mcReadyAtClot) {
-    stentStatusText = 'Ready at clot';
-    stentStatusCls = 'text-[#8cc0ea] font-semibold';
+    stentState = `Gripping ${gripPct}%`;
+    stentStateClass = 'text-ink-1';
+  } else if (stentReady) {
+    stentState = 'Ready';
+    stentStateClass = 'text-accent';
+    stentMuted = false;
   }
 
-  const torque = ((activeDev.torqueDeg % 360) + 360) % 360;
+  /* ---------- Hints (guided mode only) ---------- */
+
+  // Names of the artery segments on the way from the access point to the clot.
+  const routeToClot = useMemo(() => {
+    const names = new Set<string>();
+    let node: VesselNode | undefined = graph.nodes[thrombus.anchorNodeId];
+    let guard = 0;
+    while (node && guard++ < 8192) {
+      names.add(node.segmentName);
+      node = node.parentId ? graph.nodes[node.parentId] : undefined;
+    }
+    return names;
+  }, [graph, thrombus.anchorNodeId]);
+
+  // `upcomingBifurcation.selectedBranchName` is where the tip points NOW, which is not
+  // necessarily where the clot is. Work out the branch that actually leads to the clot.
   const bif = coaxial.upcomingBifurcation;
-  const validBif =
-    !isExam && wireActive && bif !== null && bif.parentName !== bif.selectedBranchName;
-  const goodBifAlign = validBif && bif.alignmentScore > 0.45;
-  const bevelAlign = coaxial.aspirationBevelAlign ?? 0;
-  const goodBevelAlign = !isExam && aspActive && bevelAlign >= 0.8;
-  const dialAligned = goodBifAlign || goodBevelAlign;
+  let branchHint: { text: string; branch: string; aligned: boolean | null } | null = null;
+  if (!isExam && wireActive && bif) {
+    const pointing = bif.selectedBranchName;
+    const firmlyAimed = bif.alignmentScore > 0.45;
+    if (routeToClot.has(pointing)) {
+      // Heading the right way. Only worth a hint when it is a real turn off the parent vessel.
+      if (bif.parentName !== pointing) {
+        branchHint = { text: 'Branch ahead: aim for', branch: pointing, aligned: firmlyAimed };
+      }
+    } else if (routeToClot.has(bif.alternativeBranchName)) {
+      branchHint = { text: 'Branch ahead: aim for', branch: bif.alternativeBranchName, aligned: false };
+    } else if (bif.parentName !== pointing) {
+      // Beyond the clot or off the route: just say where the tip is pointing.
+      branchHint = { text: 'Branch ahead: pointing at', branch: pointing, aligned: null };
+    }
+  }
 
   const microCfd = simState.microCfd;
   const showSuctionReadout =
-    !isExam &&
-    aspActive &&
-    !clotExtracted &&
-    Boolean(microCfd?.active) &&
-    (microCfd?.tipToClotMm ?? 99) <= 16;
-  const suctionPct = Math.round(
-    Math.max(0, Math.min(1, microCfd?.captureEfficiency ?? 0)) * 100
+    !isExam && aspActive && !clotRemoved && Boolean(microCfd?.active) && (microCfd?.tipToClotMm ?? 99) <= 16;
+  const suctionPct = Math.round(Math.max(0, Math.min(1, microCfd?.captureEfficiency ?? 0)) * 100);
+
+  // The slanted catheter tip only needs aiming once it is close to the clot.
+  const tipFacesClot = showSuctionReadout && (coaxial.aspirationBevelAlign ?? 0) >= 0.8;
+  const dialAligned = branchHint?.aligned === true || tipFacesClot;
+
+  /* ---------- Read-outs ---------- */
+
+  const tipAngle = Math.round(((activeDev.torqueDeg % 360) + 360) % 360);
+  const activeMeta = DEVICE_META[activeId];
+  const activeWhere = activeDev.inserted
+    ? (graph.nodes[activeDev.tipNodeId]?.segmentName ?? 'at the access point')
+    : 'not inserted';
+
+  const steerTitle = wireActive
+    ? `Drag the dial or tap A / D to turn the wire tip toward a branch. Tip angle ${tipAngle}°.`
+    : aspActive
+      ? `Drag the dial or tap A / D to turn the slanted catheter tip so it faces the clot. Tip angle ${tipAngle}°.`
+      : 'Steering works with the wire (press 4) or the aspiration catheter (press 2).';
+  const steerNext = isNext('steer');
+
+  const angiogramOn = simState.fluoroMode === 'dsa';
+  const angiogramRecording = angiogramOn && contrast.dsaActive;
+  const roadmapOn = simState.fluoroMode === 'roadmap';
+
+  const forceReadout = forceHazard ? (
+    <span className="inline-flex items-center gap-1 font-medium text-danger nv-alarm">
+      <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      Too much force · {forceN.toFixed(1)} N
+    </span>
+  ) : forceCaution ? (
+    <span className="text-warn">Force {forceN.toFixed(1)} N</span>
+  ) : (
+    <span>
+      Force <span className="text-ink-1">{forceN.toFixed(1)} N</span>
+    </span>
   );
 
-  const modeBtn = (active: boolean) => `hosp-btn ${active ? 'hosp-btn-active' : ''}`;
-
   return (
-    <section className="h-full grid grid-cols-[22fr_32fr_23fr_23fr] gap-2 select-none">
-      {/* ZONE 1 — COAXIAL STACK */}
-      <div className="hosp-surface rounded-md p-1.5 flex flex-col gap-[3px] min-h-0">
-        <div className="flex items-center justify-between px-0.5 pb-0.5 shrink-0">
-          <span className={ZONE_HDR}>COAXIAL STACK</span>
-          <span className="text-[9.5px] font-mono text-slate-600">1–5</span>
-        </div>
-        {DEVICE_ORDER.map(({ id, key, label, spec }) => {
-          const dev = coaxial.devices[id];
-          const isActive = coaxial.activeDevice === id;
-          const seg = dev.inserted
-            ? shortSegment(clinicalCase.graph.nodes[dev.tipNodeId]?.segmentName)
-            : 'Standby';
-          const dot =
-            id === 'bgc' && coaxial.bgcBalloonInflated
-              ? '#d99b26'
-              : id === 'aspiration' && coaxial.aspirationPumpOn
-                ? '#2d936c'
-                : id === 'stentriever' && coaxial.stentrieverDeployed > 0.05
-                  ? '#5299d3'
-                  : null;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onSelectDevice(id)}
-              title={spec}
-              className={`flex-1 min-h-0 px-2 rounded-[4px] border flex items-center gap-1.5 text-left transition-colors ${
-                isActive
-                  ? 'bg-[#1d3a56] border-[#2f6ea8]'
-                  : 'bg-[#19212e] border-[#263142] hover:bg-[#202a3b]'
-              }`}
-            >
-              <span
-                className={`w-[16px] h-[16px] rounded-[3px] text-[10.5px] font-mono font-bold flex items-center justify-center shrink-0 ${
-                  isActive ? 'bg-[#5299d3] text-[#0a1118]' : 'bg-[#0e131a] text-slate-400'
-                }`}
+    <section
+      aria-label="Controls"
+      className="grid h-full select-none grid-cols-[1.35fr_1fr_1.35fr] gap-2"
+      onMouseDown={(e) => {
+        // Pressing a dock control must never steal keyboard focus: a focused button would
+        // swallow Space / Enter, and a focused slider elsewhere would swallow W / S / A / D.
+        e.preventDefault();
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && isTypingTarget(focused)) focused.blur();
+      }}
+    >
+      {/* ------------------------------------------------------------------ */}
+      {/* 1 · Devices                                                         */}
+      {/* ------------------------------------------------------------------ */}
+      <div className={CARD}>
+        <SectionLabel
+          className={CARD_HEADER}
+          right={
+            <span title="The selected device and where its tip is">
+              <span className="text-ink-2">{activeMeta.short}</span> · {activeWhere}
+            </span>
+          }
+        >
+          Devices
+        </SectionLabel>
+
+        <div className="mt-1.5 grid min-h-0 flex-1 grid-cols-5 gap-1.5">
+          {DEVICE_ORDER.map((id) => {
+            const meta = DEVICE_META[id];
+            const dev = coaxial.devices[id];
+            const isActive = activeId === id;
+            const next = !isActive && isNext(`device:${id}`);
+            const where = dev.inserted ? graph.nodes[dev.tipNodeId]?.segmentName : undefined;
+            const stateWord =
+              id === 'bgc' && coaxial.bgcBalloonInflated
+                ? 'Inflated'
+                : id === 'aspiration' && coaxial.aspirationPumpOn
+                  ? 'Suction on'
+                  : id === 'stentriever' && coaxial.stentrieverDeployed > 0.05
+                    ? 'Deployed'
+                    : null;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onSelectDevice(id)}
+                aria-pressed={isActive}
+                aria-label={`${meta.name}, key ${meta.key}${stateWord ? `, ${stateWord.toLowerCase()}` : ''}`}
+                title={`${meta.clinical}. ${meta.purpose} ${
+                  dev.inserted ? `Tip: ${where ?? 'at the access point'}.` : 'Not inserted yet.'
+                } Press ${meta.key} to select.`}
+                className={cx(
+                  'flex min-h-0 min-w-0 flex-col justify-between rounded-control px-2 py-1.5 text-left transition-colors',
+                  isActive
+                    ? 'nv-btn-on'
+                    : next
+                      ? 'nv-next text-ink-1'
+                      : 'bg-surface-2 text-ink-1 hover:bg-surface-3'
+                )}
               >
-                {key}
-              </span>
-              <span className="text-[12px] font-semibold text-slate-100 truncate">{label}</span>
-              <span className="ml-auto text-[11px] text-slate-400 truncate max-w-[48%] text-right">
-                {seg}
-              </span>
-              <span
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{ backgroundColor: dot ?? 'transparent' }}
-              />
-            </button>
-          );
-        })}
+                <span className="flex items-center justify-between">
+                  <span className={cx('font-mono text-12', isActive ? 'text-ink-2' : 'text-ink-3')}>
+                    {meta.key}
+                  </span>
+                  {/* Identity colour: filled once the device is inside the patient. */}
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 shrink-0 rounded-full border-[1.5px]"
+                    style={{
+                      borderColor: meta.color,
+                      backgroundColor: dev.inserted ? meta.color : 'transparent',
+                    }}
+                  />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-13 font-medium leading-[17px]">
+                    {DEVICE_NAME_BREAKS[id] ?? meta.name}
+                  </span>
+                  {stateWord ? (
+                    <span
+                      className={cx(
+                        'block truncate text-12',
+                        id === 'bgc' ? 'text-warn' : 'text-ink-2'
+                      )}
+                    >
+                      {stateWord}
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* ZONE 2 — DRIVE & TORQUE */}
-      <div className="hosp-surface rounded-md p-1.5 flex flex-col gap-1 min-h-0">
-        <div className="flex items-center justify-between px-0.5 shrink-0">
-          <span className={ZONE_HDR}>DRIVE &amp; TORQUE</span>
-          <span className="px-1.5 py-[1px] rounded bg-[#16293d] border border-[#2a4a6a] text-[10px] font-semibold text-[#8cc0ea] leading-tight">
-            {DEVICE_LABELS[coaxial.activeDevice]}
-          </span>
-        </div>
-
-        <div className="flex-1 min-h-0 flex items-stretch gap-2">
-          <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onPointerDown={() => onSetManualAdvanceSpeed(-20)}
-                onPointerUp={() => onSetManualAdvanceSpeed(0)}
-                onPointerLeave={() => onSetManualAdvanceSpeed(0)}
-                onPointerCancel={() => onSetManualAdvanceSpeed(0)}
-                className="hosp-btn h-8 text-[12.5px]"
-              >
-                <ArrowDown className="w-3.5 h-3.5 text-slate-400" />
-                <span>Retract</span>
-                <span className="text-[10px] font-mono text-slate-500">S</span>
-              </button>
-              <button
-                type="button"
-                onPointerDown={() => onSetManualAdvanceSpeed(20)}
-                onPointerUp={() => onSetManualAdvanceSpeed(0)}
-                onPointerLeave={() => onSetManualAdvanceSpeed(0)}
-                onPointerCancel={() => onSetManualAdvanceSpeed(0)}
-                className="hosp-btn hosp-btn-active h-8 text-[12.5px]"
-              >
-                <ArrowUp className="w-3.5 h-3.5" />
-                <span>Advance</span>
-                <span className="text-[10px] font-mono text-slate-300/70">W</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onStepAdvanceMm(-2.5)}
-                title="Fine step back (2.5 mm)"
-                className="hosp-btn h-7 w-7 text-[10.5px] font-mono shrink-0 px-0"
-              >
-                −2
-              </button>
-              <div
-                ref={trackRef}
-                onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  draggingRef.current = true;
-                  updateThrottle(e.clientX);
-                }}
-                onPointerMove={(e) => {
-                  if (draggingRef.current) updateThrottle(e.clientX);
-                }}
-                onPointerUp={releaseThrottle}
-                onPointerCancel={releaseThrottle}
-                title="Drag the shuttle: left pulls back, right pushes forward"
-                className="relative flex-1 h-7 rounded-md bg-[#0b0f15] border border-[#263142] cursor-ew-resize overflow-hidden touch-none"
-              >
-                <div className="absolute left-1/2 top-1.5 bottom-1.5 w-px bg-[#324156]" />
-                <div className="absolute inset-0 flex items-center justify-between px-2 text-[9.5px] font-mono text-slate-600 pointer-events-none">
-                  <span>PULL</span>
-                  <span>PUSH</span>
-                </div>
-                <div
-                  className="absolute top-[3px] bottom-[3px] w-7 -ml-3.5 rounded-[4px] bg-gradient-to-b from-[#b9c6d8] to-[#8396ae] border border-[#d5dfec] pointer-events-none"
-                  style={{ left: `${50 + throttle * 42}%` }}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => onStepAdvanceMm(2.5)}
-                title="Fine step forward (2.5 mm)"
-                className="hosp-btn h-7 w-7 text-[10.5px] font-mono shrink-0 px-0"
-              >
-                +2
-              </button>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-[11px] mb-1">
-                <span
-                  className={`shrink-0 whitespace-nowrap ${
-                    forceHazard ? 'text-[#ef6a6a] font-semibold' : 'text-slate-400'
-                  }`}
-                >
-                  {forceHazard ? 'BUCKLING RISK' : 'Tip force'}
-                  <span className="font-mono tabular-nums text-slate-200 ml-1.5">
-                    {forceN.toFixed(1)} N
-                  </span>
+      {/* ------------------------------------------------------------------ */}
+      {/* 2 · Move                                                            */}
+      {/* ------------------------------------------------------------------ */}
+      <div className={CARD}>
+        <SectionLabel
+          className={CARD_HEADER}
+          right={
+            <span className="inline-flex items-center gap-2" title="How hard the device is pushing back">
+              {precision ? (
+                <span className="inline-block h-1 w-12 overflow-hidden rounded-full bg-surface-3 align-middle">
+                  <span className={cx('block', forceFill)} style={{ width: forceWidth }} />
                 </span>
-                <span className="text-slate-400 truncate whitespace-nowrap min-w-0 ml-2 text-right">
-                  {validBif ? (
-                    <>
-                      {bif.parentName} →{' '}
-                      <b className={goodBifAlign ? 'text-[#6ee7b7] font-semibold' : 'text-slate-200 font-semibold'}>
-                        {bif.selectedBranchName}
-                      </b>
-                    </>
-                  ) : showSuctionReadout && microCfd ? (
-                    <span className="font-mono tabular-nums">
-                      Gap {microCfd.tipToClotMm.toFixed(1)} mm ·{' '}
-                      <b className={suctionPct >= 75 ? 'text-[#6ee7b7] font-semibold' : 'text-slate-200 font-semibold'}>
-                        Suction {suctionPct}%
-                      </b>
-                    </span>
-                  ) : vesselShift > 0.05 ? (
-                    <span className="font-mono tabular-nums">Vessel shift {vesselShift.toFixed(1)} mm</span>
-                  ) : (
-                    ''
-                  )}
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-[#0b0f15] border border-[#263142] overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-[width] duration-75 ${
-                    forceHazard ? 'animate-alert-blink' : ''
-                  }`}
-                  style={{ width: `${Math.max(2, (forceN / 25) * 100)}%`, backgroundColor: forceColor }}
-                />
-              </div>
-            </div>
-          </div>
+              ) : null}
+              {forceReadout}
+            </span>
+          }
+        >
+          Move
+        </SectionLabel>
 
-          {/* Torque dial (active for 0.014" wire J-tip OR 6F 35° angled aspiration bevel) */}
-          <div
-            className={`w-[96px] shrink-0 flex flex-col items-center justify-between transition-opacity ${
-              dialActive ? 'opacity-100' : 'opacity-60'
-            }`}
+        <div className="mt-1.5 flex min-h-[52px] flex-1 items-stretch gap-2">
+          <HoldButton
+            onHoldStart={() => onSetManualAdvanceSpeed(-BUTTON_ADVANCE_MM_PER_SEC)}
+            onHoldEnd={() => onSetManualAdvanceSpeed(0)}
+            held={heldKeys.has('retract')}
+            title={tooltip(ACTION_META.retract)}
+            className={cx('h-auto min-w-0 flex-1 flex-col !gap-1 px-2', isNext('retract') && 'nv-next')}
           >
+            <span className="flex items-center gap-1.5 text-14 font-medium">
+              <ArrowDown className="h-4 w-4 shrink-0 text-ink-2" aria-hidden="true" />
+              {ACTION_META.retract.label}
+            </span>
+            <span className="flex items-center gap-1.5 text-12 font-normal text-ink-2">
+              Hold <Kbd>{ACTION_META.retract.key}</Kbd>
+            </span>
+          </HoldButton>
+
+          <HoldButton
+            onHoldStart={() => onSetManualAdvanceSpeed(BUTTON_ADVANCE_MM_PER_SEC)}
+            onHoldEnd={() => onSetManualAdvanceSpeed(0)}
+            held={heldKeys.has('advance')}
+            title={tooltip(ACTION_META.advance)}
+            className={cx('h-auto min-w-0 flex-1 flex-col !gap-1 px-2', isNext('advance') && 'nv-next')}
+          >
+            <span className="flex items-center gap-1.5 text-14 font-medium">
+              <ArrowUp className="h-4 w-4 shrink-0 text-ink-2" aria-hidden="true" />
+              {ACTION_META.advance.label}
+            </span>
+            <span className="flex items-center gap-1.5 text-12 font-normal text-ink-2">
+              Hold <Kbd>{ACTION_META.advance.key}</Kbd>
+            </span>
+          </HoldButton>
+
+          {/* Steering: dimmed (but still usable) unless the wire or aspiration catheter is selected */}
+          <div
+            className={cx(
+              'flex w-[100px] shrink-0 items-stretch gap-0.5 transition-opacity',
+              !steerActive && !steerNext && 'opacity-50'
+            )}
+            title={steerTitle}
+          >
+            <HoldButton
+              onHoldStart={() => handleSteerDown(-1)}
+              onHoldEnd={(committed) => handleSteerUp(-1, committed)}
+              held={heldKeys.has('steerLeft')}
+              aria-label={`${ACTION_META.steerLeft.label} (${ACTION_META.steerLeft.key})`}
+              className={cx('h-auto w-6 shrink-0 flex-col !gap-1 px-0', steerNext && 'nv-next')}
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-ink-2" aria-hidden="true" />
+              <Kbd>{ACTION_META.steerLeft.key}</Kbd>
+            </HoldButton>
+
             <svg
               ref={dialRef}
               viewBox="0 0 100 100"
+              role="slider"
+              aria-label="Steering dial"
+              aria-valuemin={0}
+              aria-valuemax={359}
+              aria-valuenow={tipAngle}
               onPointerDown={(e) => {
-                e.currentTarget.setPointerCapture(e.pointerId);
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Without capture the drag simply ends when the pointer leaves the dial.
+                }
                 lastDialAngleRef.current = pointerAngle(e.clientX, e.clientY);
               }}
               onPointerMove={(e) => {
@@ -468,317 +763,403 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
                 lastDialAngleRef.current = next;
                 if (Math.abs(delta) > 0.2) onRotateTorqueDelta(delta);
               }}
-              onPointerUp={() => {
-                lastDialAngleRef.current = null;
+              onPointerUp={releaseDial}
+              onPointerCancel={releaseDial}
+              onLostPointerCapture={releaseDial}
+              onPointerLeave={(e) => {
+                if (!e.currentTarget.hasPointerCapture(e.pointerId)) releaseDial();
               }}
-              onPointerCancel={() => {
-                lastDialAngleRef.current = null;
-              }}
-              className="w-[78px] h-[78px] cursor-grab active:cursor-grabbing touch-none"
+              className="h-12 w-12 shrink-0 cursor-grab touch-none self-center active:cursor-grabbing"
             >
-              <title>
-                {wireActive
-                  ? 'Drag to steer 0.014″ wire J-tip (A / D)'
-                  : aspActive
-                    ? 'Drag to orient 6F 35° angled bevel squarely against clot face (A / D)'
-                    : 'Select 0.014″ Wire (4) or 6F Asp (2) to steer tip (A / D)'}
-              </title>
               <circle
                 cx="50"
                 cy="50"
                 r="46"
-                fill="#0b0f15"
-                stroke={dialAligned ? '#2d936c' : dialActive ? '#5299d3' : '#324156'}
-                strokeWidth={dialAligned || dialActive ? '2.4' : '1.8'}
+                className={cx(
+                  'fill-surface-2',
+                  dialAligned || steerNext ? 'stroke-accent' : 'stroke-line-strong'
+                )}
+                strokeWidth={dialAligned || steerNext ? 5 : 3}
               />
-              {Array.from({ length: 12 }).map((_, i) => {
-                const rad = (i * 30 * Math.PI) / 180;
+              {[0, 90, 180, 270].map((deg) => {
+                const rad = (deg * Math.PI) / 180;
                 return (
                   <line
-                    key={i}
-                    x1={50 + Math.cos(rad) * 38}
-                    y1={50 + Math.sin(rad) * 38}
-                    x2={50 + Math.cos(rad) * 44}
-                    y2={50 + Math.sin(rad) * 44}
-                    stroke={i % 3 === 0 ? '#64748b' : '#324156'}
-                    strokeWidth={i % 3 === 0 ? 2 : 1.2}
+                    key={deg}
+                    x1={50 + Math.cos(rad) * 34}
+                    y1={50 + Math.sin(rad) * 34}
+                    x2={50 + Math.cos(rad) * 40}
+                    y2={50 + Math.sin(rad) * 40}
+                    className="stroke-line-strong"
+                    strokeWidth="3"
+                    strokeLinecap="round"
                   />
                 );
               })}
-              <g transform={`rotate(${torque} 50 50)`}>
-                <circle cx="50" cy="50" r="27" fill="#19212e" stroke="#3a4a62" strokeWidth="1.5" />
+              {/* The pointer wears the selected device's identity colour */}
+              <g transform={`rotate(${tipAngle} 50 50)`}>
                 {aspActive ? (
-                  <>
-                    <path
-                      d="M 46.5 52 L 46.5 25 L 53.5 18 L 53.5 52 Z"
-                      fill={goodBevelAlign ? '#2d936c' : '#2f6ea8'}
-                      stroke={goodBevelAlign ? '#6ee7b7' : '#8cc0ea'}
-                      strokeWidth="1.2"
-                      strokeLinejoin="round"
-                    />
-                    <line
-                      x1="46.5"
-                      y1="25"
-                      x2="53.5"
-                      y2="18"
-                      stroke="#e2e8f0"
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                    />
-                  </>
+                  <path
+                    d="M 42 58 L 42 30 L 58 17 L 58 58 Z"
+                    fill={DEVICE_META.aspiration.color}
+                    strokeLinejoin="round"
+                  />
                 ) : (
                   <>
                     <path
-                      d="M 50 50 L 50 24 Q 50 15 59 15"
+                      d="M 50 54 L 50 28 Q 50 15 63 15"
                       fill="none"
-                      stroke={goodBifAlign ? '#4ec99a' : '#5299d3'}
-                      strokeWidth="3.5"
+                      stroke={wireActive ? DEVICE_META.microwire.color : '#8c8c85'}
+                      strokeWidth="7"
                       strokeLinecap="round"
                     />
-                    <circle cx="59" cy="15" r="3" fill="#e2e8f0" />
+                    <circle cx="63" cy="15" r="5.5" fill={wireActive ? '#eeeeea' : '#a8a8a1'} />
                   </>
                 )}
               </g>
-              <circle cx="50" cy="50" r="4" fill="#324156" />
-              {dialActive && (
-                <text
-                  x="50"
-                  y="90"
-                  textAnchor="middle"
-                  fill={dialAligned ? '#6ee7b7' : '#8cc0ea'}
-                  fontSize={aspActive ? '7.8' : '9'}
-                  fontWeight="700"
-                  fontFamily="ui-monospace, monospace"
-                >
-                  {aspActive ? 'BEVEL 35°' : 'J-TIP'}
-                </text>
-              )}
+              <circle cx="50" cy="50" r="6" className="fill-line-strong" />
             </svg>
-            <div className="flex items-center gap-1 w-full">
-              <button
-                type="button"
-                onPointerDown={() => handleTorqueBtnDown(-1)}
-                onPointerUp={() => handleTorqueBtnUp(-1, true)}
-                onPointerLeave={() => handleTorqueBtnUp(-1, false)}
-                onPointerCancel={() => handleTorqueBtnUp(-1, false)}
-                title="Tap: −15° · Hold: spin CCW (A)"
-                className="hosp-btn h-6 flex-1 text-[10px] font-mono px-0"
-              >
-                <RotateCcw className="w-2.5 h-2.5" />A
-              </button>
-              <span className="text-[10.5px] font-mono tabular-nums text-slate-300 w-9 text-center">
-                {Math.round(torque)}°
-              </span>
-              <button
-                type="button"
-                onPointerDown={() => handleTorqueBtnDown(1)}
-                onPointerUp={() => handleTorqueBtnUp(1, true)}
-                onPointerLeave={() => handleTorqueBtnUp(1, false)}
-                onPointerCancel={() => handleTorqueBtnUp(1, false)}
-                title="Tap: +15° · Hold: spin CW (D)"
-                className="hosp-btn h-6 flex-1 text-[10px] font-mono px-0"
-              >
-                D<RotateCw className="w-2.5 h-2.5" />
-              </button>
-            </div>
+
+            <HoldButton
+              onHoldStart={() => handleSteerDown(1)}
+              onHoldEnd={(committed) => handleSteerUp(1, committed)}
+              held={heldKeys.has('steerRight')}
+              aria-label={`${ACTION_META.steerRight.label} (${ACTION_META.steerRight.key})`}
+              className={cx('h-auto w-6 shrink-0 flex-col !gap-1 px-0', steerNext && 'nv-next')}
+            >
+              <RotateCw className="h-3.5 w-3.5 text-ink-2" aria-hidden="true" />
+              <Kbd>{ACTION_META.steerRight.key}</Kbd>
+            </HoldButton>
           </div>
         </div>
+
+        {precision ? (
+          /* Precision row: same 24px the force bar + hint line take, so the dock never changes height */
+          <div className="mt-1.5 flex h-6 shrink-0 items-stretch gap-1.5">
+            <button
+              type="button"
+              onClick={() => onStepAdvanceMm(-STEP_MM)}
+              aria-label={`Small step back (${STEP_MM} mm)`}
+              title={`Small step back (${STEP_MM} mm)`}
+              className="nv-btn h-auto w-7 shrink-0 px-0"
+            >
+              <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <div
+              ref={leverRef}
+              role="slider"
+              aria-label="Speed lever"
+              aria-valuemin={-LEVER_MAX_MM_PER_SEC}
+              aria-valuemax={LEVER_MAX_MM_PER_SEC}
+              aria-valuenow={Math.round(lever * LEVER_MAX_MM_PER_SEC)}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Without capture the lever springs back when the pointer leaves it.
+                }
+                leverDraggingRef.current = true;
+                updateLever(e.clientX);
+              }}
+              onPointerMove={(e) => {
+                if (leverDraggingRef.current) updateLever(e.clientX);
+              }}
+              onPointerUp={releaseLever}
+              onPointerCancel={releaseLever}
+              onLostPointerCapture={releaseLever}
+              onPointerLeave={(e) => {
+                if (!e.currentTarget.hasPointerCapture(e.pointerId)) releaseLever();
+              }}
+              title="Speed lever: drag left to pull back, right to push forward. The further you drag, the faster it moves. It springs back when you let go."
+              className="relative min-w-0 flex-1 cursor-ew-resize touch-none overflow-hidden rounded-control bg-surface-2"
+            >
+              <div className="absolute bottom-1.5 left-1/2 top-1.5 w-px bg-line-strong" />
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-2 text-12 text-ink-3">
+                <span>Pull</span>
+                <span>Push</span>
+              </div>
+              <div
+                className={cx(
+                  'pointer-events-none absolute bottom-[3px] top-[3px] -ml-2.5 w-5 rounded-[5px]',
+                  lever !== 0 ? 'bg-ink-1' : 'bg-ink-2'
+                )}
+                style={{ left: `${50 + lever * 40}%` }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => onStepAdvanceMm(STEP_MM)}
+              aria-label={`Small step forward (${STEP_MM} mm)`}
+              title={`Small step forward (${STEP_MM} mm)`}
+              className="nv-btn h-auto w-7 shrink-0 px-0"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <HoldButton
+              onHoldStart={() => {
+                onPedalChange(true);
+                if (simState.fluoroMode === 'dsa') onToggleDsa();
+              }}
+              onHoldEnd={() => onPedalChange(false)}
+              held={heldKeys.has('xray')}
+              title={tooltip(ACTION_META.xray)}
+              className={cx(
+                'h-auto shrink-0 !gap-1.5 px-2 text-12',
+                simState.fluoroPedalDown && 'nv-btn-warn'
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cx(
+                  'h-1.5 w-1.5 shrink-0 rounded-full',
+                  simState.fluoroPedalDown ? 'bg-warn nv-pulse' : 'bg-ink-3'
+                )}
+              />
+              {ACTION_META.xray.label}
+              <Kbd>{ACTION_META.xray.key}</Kbd>
+            </HoldButton>
+          </div>
+        ) : (
+          <>
+            <div
+              role="meter"
+              aria-label="Force"
+              aria-valuemin={0}
+              aria-valuemax={FORCE_MAX_N}
+              aria-valuenow={Number(forceN.toFixed(1))}
+              className="mt-1.5 h-1 shrink-0 overflow-hidden rounded-full bg-surface-3"
+            >
+              <div className={forceFill} style={{ width: forceWidth }} />
+            </div>
+            <div className="mt-1 flex h-4 shrink-0 items-center justify-between gap-2 text-12 text-ink-2">
+              {branchHint ? (
+                <>
+                  <span className="min-w-0 truncate" title={`${branchHint.text} ${branchHint.branch}`}>
+                    {branchHint.text} <span className="font-medium text-ink-1">{branchHint.branch}</span>
+                  </span>
+                  {branchHint.aligned === true ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 font-medium text-accent">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      Aligned
+                    </span>
+                  ) : branchHint.aligned === false ? (
+                    <span className="shrink-0 text-ink-3">Not aligned</span>
+                  ) : null}
+                </>
+              ) : showSuctionReadout && microCfd ? (
+                <>
+                  <span className="min-w-0 truncate">
+                    {microCfd.tipToClotMm.toFixed(1)} mm from the clot ·{' '}
+                    <span className={cx('font-medium', suctionPct >= 75 ? 'text-accent' : 'text-ink-1')}>
+                      suction {suctionPct}%
+                    </span>
+                  </span>
+                  {tipFacesClot ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 font-medium text-accent">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      Aligned
+                    </span>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          </>
+        )}
       </div>
 
-      {/* ZONE 3 — X-RAY & ANGIO */}
-      <div className="hosp-surface rounded-md p-1.5 flex flex-col gap-1 min-h-0">
-        <div className="flex items-center justify-between px-0.5 shrink-0">
-          <span className={ZONE_HDR}>X-RAY &amp; ANGIO</span>
-          <span className="text-[9.5px] font-mono text-slate-600 uppercase">
-            {simState.fluoroMode}
-          </span>
+      {/* ------------------------------------------------------------------ */}
+      {/* 3 · Actions                                                         */}
+      {/* ------------------------------------------------------------------ */}
+      <div className={CARD}>
+        <div className={cx('flex items-center justify-between gap-2', CARD_HEADER)}>
+          <span className="nv-label">Actions</span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            {showPulsed ? (
+              <Button
+                size="sm"
+                variant={pulsed ? 'on' : clotStuck ? 'warn' : 'secondary'}
+                next={clotStuck}
+                shortcut={ACTION_META.suctionPulsed.key}
+                onClick={onToggleAspirationMode}
+                aria-pressed={pulsed}
+                title={tooltip(
+                  ACTION_META.suctionPulsed,
+                  clotStuck ? 'The clot is stuck at the tip: switch to pulsed suction.' : undefined
+                )}
+                className="h-6 px-2"
+              >
+                Pulsed
+              </Button>
+            ) : null}
+            {showFirmGrip ? (
+              <Button
+                size="sm"
+                variant={firmGripOn ? 'on' : 'secondary'}
+                shortcut={ACTION_META.stentBoost.key}
+                onClick={onTogglePushFluff}
+                aria-pressed={firmGripOn}
+                title={tooltip(ACTION_META.stentBoost, 'Stronger grip, slightly more stress on the artery wall.')}
+                className="h-6 px-2"
+              >
+                {ACTION_META.stentBoost.label}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant={replayActive ? 'on' : 'ghost'}
+              disabled={!canReplay || !onReplay}
+              onClick={onReplay}
+              aria-pressed={replayActive}
+              icon={<Play className="h-3.5 w-3.5" aria-hidden="true" />}
+              title={
+                canReplay
+                  ? 'Replay the last angiogram frame by frame'
+                  : 'Run an angiogram first, then replay it here'
+              }
+              className="h-6 px-2"
+            >
+              Replay
+            </Button>
+          </div>
         </div>
-        <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-[1fr_1fr_26px] gap-1.5">
-          <button
-            type="button"
-            onPointerDown={() => {
-              onPedalChange(true);
-              if (simState.fluoroMode === 'dsa') onToggleDsa();
-            }}
-            onPointerUp={() => onPedalChange(false)}
-            onPointerLeave={() => onPedalChange(false)}
-            onPointerCancel={() => onPedalChange(false)}
-            title="Hold to energize the X-ray beam (Space)"
-            className={`hosp-btn text-[12.5px] ${
-              simState.fluoroPedalDown ? 'hosp-btn-xray animate-xray-pulse' : ''
-            }`}
-          >
-            Fluoro <span className="text-[10px] font-mono opacity-60">Space</span>
-          </button>
-          <button
-            type="button"
-            onPointerDown={() => onSetInjectingContrast(true)}
-            onPointerUp={() => onSetInjectingContrast(false)}
-            onPointerLeave={() => onSetInjectingContrast(false)}
-            onPointerCancel={() => onSetInjectingContrast(false)}
-            title="Hold to inject iodinated contrast (C)"
-            className={`hosp-btn text-[12.5px] ${contrast.injecting ? 'hosp-btn-active' : ''}`}
-          >
-            <Droplets className="w-3.5 h-3.5" />
-            <span>Inject</span>
-            <span className="text-[10px] font-mono opacity-60">C</span>
-          </button>
+
+        <div className="mt-1.5 grid min-h-0 flex-1 grid-cols-3 grid-rows-2 gap-1.5">
           <button
             type="button"
             onClick={onToggleDsa}
-            title="Digital subtraction angiography run (X)"
-            className={`${modeBtn(simState.fluoroMode === 'dsa')} text-[12.5px]`}
+            aria-pressed={angiogramOn}
+            title={tooltip(ACTION_META.angiogram)}
+            className={cx(
+              'nv-btn',
+              ACTION_BUTTON,
+              angiogramRecording ? 'nv-btn-warn' : angiogramOn ? 'nv-btn-on' : '',
+              isNext('angiogram') && 'nv-next'
+            )}
           >
-            DSA <span className="text-[10px] font-mono opacity-60">X</span>
+            <ActionFace
+              label={ACTION_META.angiogram.label}
+              shortcut={ACTION_META.angiogram.key}
+              state={angiogramRecording ? 'Recording…' : angiogramOn ? 'On screen' : null}
+              stateClass={angiogramRecording ? 'text-warn nv-pulse' : undefined}
+            />
           </button>
+
           <button
             type="button"
             onClick={onToggleRoadmap}
-            title="Capture peak-opacification roadmap (R)"
-            className={`${modeBtn(simState.fluoroMode === 'roadmap')} text-[12.5px]`}
+            aria-pressed={roadmapOn}
+            title={tooltip(ACTION_META.roadmap)}
+            className={cx('nv-btn', ACTION_BUTTON, roadmapOn && 'nv-btn-on', isNext('roadmap') && 'nv-next')}
           >
-            Roadmap <span className="text-[10px] font-mono opacity-60">R</span>
+            <ActionFace
+              label={ACTION_META.roadmap.label}
+              shortcut={ACTION_META.roadmap.key}
+              state={roadmapOn ? 'On screen' : null}
+            />
           </button>
-          <button
-            type="button"
-            onClick={onToggleCArm}
-            className={`${modeBtn(cArmOpen)} col-span-2 text-[11.5px]`}
-          >
-            <span>C-Arm &amp; DSA Tools</span>
-            <ChevronUp className={`w-3.5 h-3.5 transition-transform ${cArmOpen ? 'rotate-180' : ''}`} />
-          </button>
-        </div>
-      </div>
 
-      {/* ZONE 4 — THROMBECTOMY */}
-      <div className="hosp-surface rounded-md p-1.5 flex flex-col gap-1 min-h-0">
-        <div className="flex items-center justify-between px-0.5 shrink-0">
-          <span className={ZONE_HDR}>THROMBECTOMY</span>
-          <span className="text-[9.5px] font-mono text-slate-600">B · V · U</span>
-        </div>
-        <div className="flex-1 min-h-0 flex flex-col gap-1.5">
+          <HoldButton
+            onHoldStart={() => onSetInjectingContrast(true)}
+            onHoldEnd={() => onSetInjectingContrast(false)}
+            held={heldKeys.has('contrast')}
+            title={tooltip(ACTION_META.contrast)}
+            className={cx(ACTION_BUTTON, contrast.injecting && 'nv-btn-on', isNext('contrast') && 'nv-next')}
+          >
+            <ActionFace
+              label={ACTION_META.contrast.label}
+              shortcut={ACTION_META.contrast.key}
+              state={contrast.injecting ? 'Injecting…' : null}
+            />
+          </HoldButton>
+
           <button
             type="button"
             onClick={onToggleBgcBalloon}
-            title="Inflate / deflate balloon guide catheter (B)"
-            className={`hosp-btn flex-1 min-h-0 px-2.5 justify-between text-[12.5px] ${
-              coaxial.bgcBalloonInflated ? 'hosp-btn-xray' : ''
-            }`}
+            aria-pressed={coaxial.bgcBalloonInflated}
+            title={tooltip(
+              ACTION_META.balloon,
+              coaxial.bgcBalloonInflated ? 'Press again to deflate it and let blood flow again.' : undefined
+            )}
+            className={cx(
+              'nv-btn',
+              ACTION_BUTTON,
+              coaxial.bgcBalloonInflated && 'nv-btn-warn',
+              isNext('balloon') && 'nv-next'
+            )}
           >
-            <span className="whitespace-nowrap">
-              BGC Balloon <span className="text-[10px] font-mono opacity-60 ml-0.5">B</span>
-            </span>
-            <span className="text-[11px] font-medium opacity-90 whitespace-nowrap">
-              {coaxial.bgcBalloonInflated ? 'Flow arrest' : 'Deflated'}
-            </span>
+            <ActionFace
+              label={ACTION_META.balloon.label}
+              shortcut={ACTION_META.balloon.key}
+              state={coaxial.bgcBalloonInflated ? 'Inflated' : null}
+              stateClass="text-warn"
+            />
           </button>
 
-          <div className="flex-1 min-h-0 flex items-stretch gap-1">
-            <button
-              type="button"
-              onClick={onToggleAspirationPump}
-              title="Aspiration vacuum pump (V)"
-              className={`hosp-btn flex-1 min-w-0 px-2.5 justify-between text-[12.5px] ${
-                coaxial.aspirationPumpOn ? 'hosp-btn-ok' : ''
-              } ${corked ? 'animate-vacuum-pulse' : ''}`}
-            >
-              <span className="whitespace-nowrap">
-                Aspiration <span className="text-[10px] font-mono opacity-60 ml-0.5">V</span>
-              </span>
-              <span
-                className={`text-[10.5px] font-mono tabular-nums whitespace-nowrap truncate ml-1 ${
-                  rimLocked ? 'text-[#f3ca74] font-semibold' : 'opacity-90'
-                }`}
-              >
-                {!coaxial.aspirationPumpOn ? (
-                  'Standby'
-                ) : rimLocked ? (
-                  <>
-                    {coaxial.vacuumInHg.toFixed(0)}
-                    <span className="hidden min-[1360px]:inline"> inHg</span> · Rim lock
-                  </>
-                ) : corked ? (
-                  <>
-                    {coaxial.vacuumInHg.toFixed(0)}
-                    <span className="hidden min-[1360px]:inline"> inHg</span> · Corked
-                  </>
-                ) : ingestPct > 8 ? (
-                  <>
-                    {coaxial.vacuumInHg.toFixed(0)}
-                    <span className="hidden min-[1360px]:inline"> inHg</span> · Ingest {ingestPct}%
-                  </>
-                ) : (
-                  `${coaxial.vacuumInHg.toFixed(0)} inHg`
-                )}
-              </span>
-            </button>
-
-            {showAspModePill && (
-              <button
-                type="button"
-                onClick={onToggleAspirationMode}
-                title="Toggle Static (-28 inHg) vs Cyclic 2 Hz RapidPulse aspiration (Shift+V)"
-                className={`hosp-btn shrink-0 px-2 text-[10.5px] whitespace-nowrap ${
-                  isCyclicAsp
-                    ? 'hosp-btn-active'
-                    : rimLocked
-                      ? 'hosp-btn-xray animate-alert-blink'
-                      : ''
-                }`}
-              >
-                <span className="font-semibold">
-                  {isCyclicAsp ? 'Cyclic 2Hz' : 'Static → 2Hz'}
-                </span>
-              </button>
+          <button
+            type="button"
+            onClick={onToggleAspirationPump}
+            aria-pressed={coaxial.aspirationPumpOn}
+            title={tooltip(
+              ACTION_META.suction,
+              coaxial.aspirationPumpOn
+                ? `Now ${coaxial.vacuumInHg.toFixed(0)} inHg${
+                    ingestPct > 8 ? `, clot ${ingestPct}% inside the catheter` : ''
+                  }.`
+                : undefined
             )}
-          </div>
-
-          <div className="flex-1 min-h-0 flex items-stretch gap-1">
-            <button
-              type="button"
-              onClick={() => onDeployStentriever(stentDeployed ? 0 : 1)}
-              title="Unsheathe / resheathe the stentriever across the clot (U)"
-              className={`hosp-btn relative overflow-hidden flex-1 min-w-0 px-2.5 justify-between text-[12.5px] ${
-                stentDeployed
-                  ? 'hosp-btn-active'
-                  : mcReadyAtClot
-                    ? 'border-[#3b6e9e] bg-[#16293d]/80'
-                    : ''
-              }`}
-            >
-              {stentDeployed && (
-                <span
-                  className="absolute inset-y-0 left-0 bg-[#2d936c]/35 transition-[width] duration-150"
-                  style={{ width: `${integrationPct}%` }}
-                />
-              )}
-              <span className="relative whitespace-nowrap">
-                {stentDeployed ? 'Resheathe' : 'Deploy Stent'}{' '}
-                <span className="text-[10px] font-mono opacity-60 ml-0.5">U</span>
-              </span>
-              <span
-                className={`relative text-[11px] font-mono tabular-nums whitespace-nowrap truncate ml-1 ${stentStatusCls}`}
-              >
-                {stentStatusText}
-              </span>
-            </button>
-
-            {showPushFluff && (
-              <button
-                type="button"
-                onClick={onTogglePushFluff}
-                title="Active Push-and-Fluff (Shift+U): flare nitinol stent struts +35% radially into firm fibrin clots (+18% vessel wall strain)"
-                className={`hosp-btn shrink-0 px-2 text-[11px] gap-1 ${
-                  pushFluffOn ? 'hosp-btn-active' : ''
-                }`}
-              >
-                <span className="font-semibold">Fluff</span>
-                <span className="text-[9.5px] font-mono opacity-80">
-                  {pushFluffOn ? '+35%' : '⇧U'}
-                </span>
-              </button>
+            className={cx(
+              'nv-btn',
+              ACTION_BUTTON,
+              coaxial.aspirationPumpOn && 'nv-btn-on',
+              isNext('suction') && 'nv-next'
             )}
-          </div>
+          >
+            <ActionFace
+              label={ACTION_META.suction.label}
+              shortcut={ACTION_META.suction.key}
+              state={
+                !coaxial.aspirationPumpOn
+                  ? null
+                  : clotStuck
+                    ? 'Clot stuck'
+                    : clotCaptured
+                      ? 'Clot captured'
+                      : pulsed
+                        ? 'On · pulsed'
+                        : 'On'
+              }
+              stateClass={clotStuck ? 'text-warn' : clotCaptured ? 'text-accent' : undefined}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onDeployStentriever(stentDeployed ? 0 : 1)}
+            aria-pressed={stentDeployed}
+            title={tooltip(ACTION_META.stent)}
+            className={cx(
+              'nv-btn overflow-hidden',
+              ACTION_BUTTON,
+              stentDeployed && 'nv-btn-on',
+              isNext('stent') && 'nv-next'
+            )}
+          >
+            {stentDeployed && !clotRemoved ? (
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 left-0 bg-accent/15 transition-[width] duration-150"
+                style={{ width: `${gripPct}%` }}
+              />
+            ) : null}
+            <ActionFace
+              label={stentDeployed ? 'Resheath stent' : ACTION_META.stent.label}
+              shortcut={ACTION_META.stent.key}
+              state={stentState}
+              stateClass={stentStateClass}
+              labelClass={stentMuted && !isNext('stent') ? 'text-ink-2' : undefined}
+            />
+          </button>
         </div>
       </div>
     </section>

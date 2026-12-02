@@ -1,4 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Check, RotateCcw } from 'lucide-react';
+import { Button, RichHint, cx } from './ui';
+import { DEVICE_META } from '../data/glossary';
 import type {
   CArmAngles,
   ClinicalCase,
@@ -37,6 +40,11 @@ export interface FluoroscopyViewportProps {
   angles: CArmAngles;
   onChangeAngles: (next: CArmAngles) => void;
   compact?: boolean;
+  /**
+   * Show the full technical read-outs (field of view, kV / mA, frame rate, patient tag,
+   * vessel shift). Off by default: a newcomer only needs plane, mode, beam and device.
+   */
+  detailedHud?: boolean;
   cineRunId?: number;
   cineReplayIndex?: number | null;
   onCineFramesChange?: (frames: DsaCineFrameMeta[]) => void;
@@ -143,16 +151,54 @@ function cross3(a: Vec3, b: Vec3): Vec3 {
   return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
 }
 
-function formatLaoRao(deg: number): string {
-  const r = Math.round(deg);
-  if (Math.abs(r) < 1) return 'AP 0°';
-  return r > 0 ? `LAO ${r}°` : `RAO ${Math.abs(r)}°`;
+/** "LAO 30° · CRAN 10°"; a straight-on view reads "AP", a pure lateral "LAO 90°". */
+function formatArmAngle(angles: CArmAngles): string {
+  const lr = Math.round(angles.laoRao);
+  const cc = Math.round(angles.cranCaud);
+  const parts = [Math.abs(lr) < 1 ? 'AP' : lr > 0 ? `LAO ${lr}°` : `RAO ${Math.abs(lr)}°`];
+  if (Math.abs(cc) >= 1) parts.push(cc > 0 ? `CRAN ${cc}°` : `CAUD ${Math.abs(cc)}°`);
+  return parts.join(' · ');
 }
 
-function formatCranCaud(deg: number): string {
-  const r = Math.round(deg);
-  if (Math.abs(r) < 1) return '0°';
-  return r > 0 ? `CRAN ${r}°` : `CAUD ${Math.abs(r)}°`;
+// ----------------------------------------------------------------------------
+// Chrome drawn on the canvas (label plates, markers, teaching overlay).
+// "Graphite & Mint" token values; the X-ray picture itself never uses these.
+// ----------------------------------------------------------------------------
+const CHROME_FONT_FAMILY = '"Geist Mono Variable", ui-monospace, monospace';
+const CHROME_LABEL_FONT = `500 10px ${CHROME_FONT_FAMILY}`;
+const CHROME_MARKER_FONT = `600 10px ${CHROME_FONT_FAMILY}`;
+const CHROME_PLATE = 'rgba(15, 15, 14, 0.8)';
+const CHROME_HALO = 'rgba(15, 15, 14, 0.85)';
+const CHROME_FRAME = 'rgba(62, 62, 58, 0.9)';
+const CHROME_TEXT = '#c9c9c2';
+const CHROME_TEXT_DIM = '#8c8c85';
+/** Flow-map markers; the time-density chart draws its two curves in the same colours. */
+const ROI_1_COLOR = '#f5b544';
+const ROI_2_COLOR = '#7cb8f2';
+/** Teaching overlay: arteries that are flowing / blocked beyond the clot (r, g, b). */
+const OVERLAY_FLOWING_RGB = '124, 184, 242';
+const OVERLAY_BLOCKED_RGB = '140, 140, 133';
+/** Alignment at which the wire tip counts as aimed at the branch (same as the dock). */
+const BRANCH_ALIGNED_SCORE = 0.45;
+
+function fillPlate(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r = 4
+): void {
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+  ctx.fillStyle = CHROME_PLATE;
+  ctx.fill();
 }
 
 function getOrientationLabels(camera: CArmProjectionCamera) {
@@ -1079,8 +1125,8 @@ function drawDevices(
         ctx.arc(end.x, end.y, 1.4, 0, Math.PI * 2);
         ctx.fill();
         if (activeDevice === 'microwire' && mode !== 'dsa' && !sim.examMode) {
-          // Teaching cue only: thin IEC-amber ring around the steerable tip (suppressed in Blind Exam)
-          ctx.strokeStyle = 'rgba(217, 155, 38, 0.6)';
+          // Teaching cue only: thin amber ring around the steerable tip (suppressed in exam mode)
+          ctx.strokeStyle = 'rgba(245, 181, 68, 0.6)';
           ctx.lineWidth = 0.9;
           ctx.beginPath();
           ctx.arc(end.x, end.y, 4.5, 0, Math.PI * 2);
@@ -1174,7 +1220,7 @@ function drawDevices(
     if (pt.visible) {
       const pulse = 0.55 + 0.45 * Math.sin(nowMs * 0.015);
       ctx.save();
-      ctx.strokeStyle = `rgba(220, 38, 38, ${(0.8 * pulse).toFixed(2)})`;
+      ctx.strokeStyle = `rgba(255, 122, 107, ${(0.8 * pulse).toFixed(2)})`;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, 8 + pulse * 4, 0, Math.PI * 2);
@@ -1207,6 +1253,7 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
   angles,
   onChangeAngles,
   compact = false,
+  detailedHud = false,
   cineRunId = 0,
   cineReplayIndex = null,
   onCineFramesChange,
@@ -1456,12 +1503,13 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
             ctx.scale(dpr, dpr);
             const barW = 8;
             const barH = clamp(h * 0.44, 72, Math.max(72, h - 120));
-            const barX = w - 34;
+            // Sits left of the right-hand orientation letter so the two never touch
+            const barX = w - 50;
             const barY = clamp((h - barH) * 0.5, 56, Math.max(56, h - barH - 44));
 
-            ctx.fillStyle = 'rgba(9, 12, 16, 0.78)';
-            ctx.fillRect(barX - 18, barY - 14, barW + 22, barH + 28);
-            ctx.strokeStyle = 'rgba(71, 85, 105, 0.5)';
+            // Plate holds the header, the bar and its three time labels (10px mono)
+            fillPlate(ctx, barX - 38, barY - 22, barW + 44, barH + 30, 6);
+            ctx.strokeStyle = CHROME_FRAME;
             ctx.lineWidth = 0.75;
             ctx.strokeRect(barX - 0.5, barY - 0.5, barW + 1, barH + 1);
 
@@ -1475,24 +1523,25 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
               ctx.fillRect(barX, barY + s * stepH, barW, stepH + 0.6);
             }
 
-            ctx.font = '600 8.5px "JetBrains Mono", ui-monospace, monospace';
-            ctx.fillStyle = '#d6dde6';
+            ctx.font = CHROME_LABEL_FONT;
+            ctx.fillStyle = CHROME_TEXT;
             ctx.textAlign = 'right';
             ctx.textBaseline = 'middle';
-            ctx.fillText('0.4s', barX - 3, barY + 2);
-            ctx.fillText(`${(map.maxTimeSec * 0.5).toFixed(1)}s`, barX - 3, barY + barH * 0.5);
-            ctx.fillText(`${map.maxTimeSec.toFixed(1)}s`, barX - 3, barY + barH - 2);
+            ctx.fillText('0.4s', barX - 5, barY + 4);
+            ctx.fillText(`${(map.maxTimeSec * 0.5).toFixed(1)}s`, barX - 5, barY + barH * 0.5);
+            ctx.fillText(`${map.maxTimeSec.toFixed(1)}s`, barX - 5, barY + barH - 4);
+            // Header in plain words: the colour shows when the contrast peaked (time to peak)
+            ctx.fillStyle = CHROME_TEXT_DIM;
             ctx.textAlign = 'center';
-            ctx.fillStyle = '#9aa6b4';
-            ctx.fillText('TTP', barX - 7, barY - 7);
+            ctx.fillText('PEAK', barX - 12, barY - 11);
 
-            // Plane A interactive ROI 1 (amber) & ROI 2 (cyan) crosshair rings
+            // Frontal-plane markers: 1 (amber) & 2 (blue) crosshair rings
             if (rois && onIflowSummaryChangeRef.current) {
               const drawRoiMarker = (pt: IflowPointNorm, color: string, num: string) => {
                 const rx = pt.nx * w;
                 const ry = pt.ny * h;
                 ctx.save();
-                ctx.strokeStyle = 'rgba(9, 12, 16, 0.85)';
+                ctx.strokeStyle = CHROME_HALO;
                 ctx.lineWidth = 3.2;
                 ctx.beginPath();
                 ctx.arc(rx, ry, 7, 0, Math.PI * 2);
@@ -1512,17 +1561,16 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
                 ctx.lineTo(rx, ry + 11);
                 ctx.stroke();
 
-                ctx.fillStyle = 'rgba(9, 12, 16, 0.88)';
-                ctx.fillRect(rx + 8, ry - 13, 12, 12);
+                fillPlate(ctx, rx + 9, ry - 17, 14, 14, 3);
                 ctx.fillStyle = color;
-                ctx.font = '700 9px "JetBrains Mono", ui-monospace, monospace';
+                ctx.font = CHROME_MARKER_FONT;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(num, rx + 14, ry - 7);
+                ctx.fillText(num, rx + 16, ry - 9.5);
                 ctx.restore();
               };
-              drawRoiMarker(rois.roi1, '#f59e0b', '1');
-              drawRoiMarker(rois.roi2, '#22d3ee', '2');
+              drawRoiMarker(rois.roi1, ROI_1_COLOR, '1');
+              drawRoiMarker(rois.roi2, ROI_2_COLOR, '2');
             }
             ctx.restore();
           }
@@ -2299,14 +2347,14 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
             const perfused = (i: number) => ((contrast.nodeFlowFactor[t.ids[i]] ?? 1) >= 0.35 ? 1 : 0);
             const ischemic = (i: number) => ((contrast.nodeFlowFactor[t.ids[i]] ?? 1) < 0.35 ? 1 : 0);
             strokeEdgeBuckets(octx, t, proj, perfused, {
-              minC: 0.5, cuts: [], alphas: [0.24], widthMul: 1, minW: 1.4, rgb: '82, 153, 211', isoScale,
+              minC: 0.5, cuts: [], alphas: [0.24], widthMul: 1, minW: 1.4, rgb: OVERLAY_FLOWING_RGB, isoScale,
             });
             strokeEdgeBuckets(octx, t, proj, ischemic, {
-              minC: 0.5, cuts: [], alphas: [0.22], widthMul: 1, minW: 1.4, rgb: '120, 136, 160', isoScale,
+              minC: 0.5, cuts: [], alphas: [0.22], widthMul: 1, minW: 1.4, rgb: OVERLAY_BLOCKED_RGB, isoScale,
             });
             if (sim.showVesselLabels) {
               const seen = new Set<string>();
-              octx.font = '600 9px "JetBrains Mono", ui-monospace, monospace';
+              octx.font = CHROME_LABEL_FONT;
               octx.textBaseline = 'middle';
               for (let i = 0; i < n; i += 4) {
                 const node = graph.nodes[t.ids[i]];
@@ -2318,10 +2366,9 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
                 else if (node.segmentName.includes('A1')) tag = node.territory === 'left_aca' ? 'L-A1' : 'R-A1';
                 if (!tag || seen.has(tag) || !proj.vis[i]) continue;
                 seen.add(tag);
-                octx.fillStyle = 'rgba(9, 12, 16, 0.72)';
-                octx.fillRect(proj.x[i] + 6, proj.y[i] - 7, tag.length * 6.2 + 6, 13);
-                octx.fillStyle = 'rgba(214, 222, 232, 0.92)';
-                octx.fillText(tag, proj.x[i] + 9, proj.y[i]);
+                fillPlate(octx, proj.x[i] + 6, proj.y[i] - 7.5, octx.measureText(tag).width + 10, 15, 3);
+                octx.fillStyle = CHROME_TEXT;
+                octx.fillText(tag, proj.x[i] + 11, proj.y[i] + 0.5);
               }
             }
           }
@@ -2367,7 +2414,7 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
           for (const eid of clot.distalEmboliNodeIds) {
             const i = t.index.get(eid);
             if (i === undefined || !proj.vis[i]) continue;
-            ctx.fillStyle = 'rgba(217, 155, 38, 0.85)';
+            ctx.fillStyle = 'rgba(245, 181, 68, 0.85)';
             ctx.beginPath();
             ctx.arc(proj.x[i], proj.y[i], 3.8, 0, Math.PI * 2);
             ctx.fill();
@@ -2509,19 +2556,20 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
       }
       } // end Canvas2D fallback Sections 9–10
 
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.2)';
+      // Isocentre ticks: neutral and faint
+      ctx.strokeStyle = 'rgba(15, 15, 14, 0.2)';
       ctx.lineWidth = 1;
-      const cx = w * 0.5;
-      const cy = h * 0.5;
+      const isoX = w * 0.5;
+      const isoY = h * 0.5;
       ctx.beginPath();
-      ctx.moveTo(cx - 10, cy);
-      ctx.lineTo(cx - 4, cy);
-      ctx.moveTo(cx + 4, cy);
-      ctx.lineTo(cx + 10, cy);
-      ctx.moveTo(cx, cy - 10);
-      ctx.lineTo(cx, cy - 4);
-      ctx.moveTo(cx, cy + 4);
-      ctx.lineTo(cx, cy + 10);
+      ctx.moveTo(isoX - 10, isoY);
+      ctx.lineTo(isoX - 4, isoY);
+      ctx.moveTo(isoX + 4, isoY);
+      ctx.lineTo(isoX + 10, isoY);
+      ctx.moveTo(isoX, isoY - 10);
+      ctx.lineTo(isoX, isoY - 4);
+      ctx.moveTo(isoX, isoY + 4);
+      ctx.lineTo(isoX, isoY + 10);
       ctx.stroke();
       ctx.restore();
 
@@ -2721,7 +2769,8 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
   };
 
   // ---------------------------------------------------------------------------
-  // Minimal monochrome 4-corner DICOM telemetry (Siemens / Philips style)
+  // On-image read-outs. Simple by default (plane, mode, beam, angle, device, scale);
+  // `detailedHud` adds the technical telemetry. None of this touches the canvas.
   // ---------------------------------------------------------------------------
   const hudCamera = useMemo(
     () => createCArmCamera(angles, viewportSize.w, viewportSize.h),
@@ -2742,16 +2791,39 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
             : +gpuExposure.mA.toFixed(1),
       }
     : fallbackExposure;
-  const modeLabel =
-    simState.fluoroMode === 'dsa'
-      ? 'DSA'
-      : simState.fluoroMode === 'roadmap'
-      ? gpuAngioActive
-        ? '3D ROADMAP'
-        : 'ROADMAP'
-      : 'FLUORO';
-  const phase = simState.contrast.angiographicPhase;
-  const phaseLabel = simState.fluoroMode === 'dsa' && phase && phase !== 'idle' ? phase.toUpperCase() : null;
+
+  // Recorded-angiogram replay state for this plane (frame read-out for the banner)
+  const replayFrameInfo =
+    cineReplayIndex != null && cineTotalCount > 0 && cineFramesRef.current.length > 0
+      ? (() => {
+          const idx = clamp(Math.round(cineReplayIndex), 0, cineFramesRef.current.length - 1);
+          const fr = cineFramesRef.current[idx];
+          const lastFr = cineFramesRef.current[cineFramesRef.current.length - 1];
+          return {
+            frameNum: idx + 1,
+            total: cineFramesRef.current.length,
+            elapsedSec: fr.elapsedSec,
+            maxTimeSec: Math.max(1, lastFr?.elapsedSec ?? fr.elapsedSec),
+            phase: fr.phase,
+          };
+        })()
+      : null;
+  const showingIflow = Boolean(replayFrameInfo && iflowActive && cineTotalCount >= 4);
+
+  // Mode in plain words; the clinical term goes in the tooltip
+  const angioPhase = simState.contrast.angiographicPhase;
+  const modeInfo: { label: string; clinical: string } = showingIflow
+    ? { label: 'Colour flow map', clinical: 'Parametric time-to-peak map (iFlow)' }
+    : replayFrameInfo
+    ? { label: 'Replay', clinical: 'Cine review of the recorded angiogram' }
+    : simState.fluoroMode === 'dsa'
+    ? {
+        label: angioPhase && angioPhase !== 'idle' ? `Angiogram · ${angioPhase}` : 'Angiogram',
+        clinical: 'Digital subtraction angiography (DSA) run',
+      }
+    : simState.fluoroMode === 'roadmap'
+    ? { label: 'Roadmap', clinical: gpuAngioActive ? '3D roadmap overlay' : 'Roadmap overlay' }
+    : { label: 'Live X-ray', clinical: 'Fluoroscopy' };
 
   const activeWarning = useMemo(() => {
     const ws = simState.metrics.warnings;
@@ -2759,7 +2831,7 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
     for (let i = ws.length - 1; i >= 0; i--) {
       const wn = ws[i];
       if (wn.severity === 'critical' || wn.severity === 'warning') {
-        // Clear stale RIM_LOCKED immediately once Cyclic 2Hz unlocks or clot engages/clears
+        // Clear a stale "clot stuck at the tip" notice once pulsed suction frees it or the clot engages/clears
         if (
           wn.code === 'RIM_LOCKED' &&
           (!simState.coaxial.aspirationRimLocked ||
@@ -2768,7 +2840,7 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
         ) {
           continue;
         }
-        // Clear stale v8 complication banners immediately once resolved/sealed/cleared
+        // Clear stale complication notices immediately once resolved/sealed/cleared
         if (wn.code === 'VASOSPASM' && !simState.vasospasm?.active) continue;
         if (wn.code === 'VESSEL_PERFORATION' && (!simState.perforation?.active || simState.perforation.sealed)) {
           continue;
@@ -2791,36 +2863,56 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
     simState.perforation?.sealed,
   ]);
 
-  const activeDeviceObj = simState.coaxial.devices[simState.coaxial.activeDevice];
+  const activeDeviceMeta = DEVICE_META[simState.coaxial.activeDevice];
   const bif = simState.coaxial.upcomingBifurcation;
   const shiftMm = simState.deformation?.maxShiftMm ?? 0;
   const patientTag = clinicalCase.volume.isRealScan
     ? `${clinicalCase.volume.modality} · ${clinicalCase.volume.patientLabel}`
     : clinicalCase.volume.modality;
 
-  // Monochrome Siemens/Philips DICOM telemetry with crisp dark translucent scrim across collimation & DSA boundaries
-  const hud =
-    'pointer-events-none absolute font-mono text-[10px] leading-[1.35] text-[#e6ebf1] bg-[#090c10]/80 px-1.5 py-0.5 rounded';
-  const orientCls =
-    'pointer-events-none absolute font-mono text-[10px] font-semibold text-[#e6ebf1] bg-[#090c10]/80 px-1 rounded-sm leading-tight';
+  // 3D spin / CT scan progress is shown on the frontal monitor only (the arm that spins)
+  const spinMode = isPlaneA ? simState.dynaCt?.spinMode ?? 'idle' : 'idle';
+  const spinPercent = Math.round(clamp(simState.dynaCt?.spinProgress ?? 0, 0, 1) * 100);
+  const spinning = (simState.dynaCt?.spinMode ?? 'idle') !== 'idle';
 
-  // Active cine review pill info (calm monochrome Siemens DICOM badge)
-  const replayFrameInfo =
-    cineReplayIndex != null && cineTotalCount > 0 && cineFramesRef.current.length > 0
-      ? (() => {
-          const idx = clamp(Math.round(cineReplayIndex), 0, cineFramesRef.current.length - 1);
-          const fr = cineFramesRef.current[idx];
-          const lastFr = cineFramesRef.current[cineFramesRef.current.length - 1];
-          return {
-            frameNum: idx + 1,
-            total: cineFramesRef.current.length,
-            elapsedSec: fr.elapsedSec,
-            maxTimeSec: Math.max(1, lastFr?.elapsedSec ?? fr.elapsedSec),
-            phase: fr.phase,
-          };
-        })()
-      : null;
-  const showingIflow = Boolean(replayFrameInfo && iflowActive && cineTotalCount >= 4);
+  // "Reset view": offered only once this plane has been tilted, moved or zoomed away from
+  // the view recommended for the case (dragging the picture does that, often by accident).
+  const recommendedView = isPlaneA ? clinicalCase.recommendedPlaneA : clinicalCase.recommendedPlaneB;
+  const viewChanged =
+    Math.abs(angles.laoRao - recommendedView.laoRao) > 0.25 ||
+    Math.abs(angles.cranCaud - recommendedView.cranCaud) > 0.25 ||
+    Math.abs(angles.fovCm - recommendedView.fovCm) > 0.25 ||
+    Math.abs(angles.panX - recommendedView.panX) > 0.5 ||
+    Math.abs(angles.panY - recommendedView.panY) > 0.5;
+  const showResetView = viewChanged && !spinning && !replayFrameInfo;
+  const handleResetView = (e: React.MouseEvent<HTMLButtonElement>) => {
+    // Drop focus so Space / W / S keep driving the simulator, not this button
+    e.currentTarget.blur();
+    onChangeAngles({
+      ...angles,
+      laoRao: recommendedView.laoRao,
+      cranCaud: recommendedView.cranCaud,
+      fovCm: recommendedView.fovCm,
+      panX: recommendedView.panX,
+      panY: recommendedView.panY,
+    });
+  };
+
+  // Hints that refer to the live picture are hidden while a recording is on screen
+  const showRoadmapHint =
+    !replayFrameInfo && simState.fluoroMode === 'roadmap' && !simState.contrast.roadmapCaptured;
+  const showSteerHint =
+    !replayFrameInfo && !simState.examMode && Boolean(bif) && simState.coaxial.activeDevice === 'microwire';
+  const branchAligned = Boolean(bif && bif.alignmentScore > BRANCH_ALIGNED_SCORE);
+  // In guided mode the coach bar under the monitors owns alerts; on the image they show in exam mode only
+  const examWarning = simState.examMode ? activeWarning : null;
+
+  // Read-outs sit on a translucent black plate: invisible over the dark surround, legible over bright bone.
+  // They accept the pointer only so their tooltips work; every event still bubbles to the root handlers.
+  const hudPlate = 'nv-hud pointer-events-auto rounded-control bg-black/70 px-2 py-1';
+  const orientCls = 'nv-hud nv-hud-dim absolute h-fit w-fit rounded-control bg-black/70 px-1.5 py-1';
+  const pill =
+    'pointer-events-auto flex h-7 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full bg-surface-1/90 px-3 text-12 text-ink-1 nv-fade';
 
   return (
     <div
@@ -2832,131 +2924,209 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
       onWheel={handleWheel}
       onDoubleClick={handleDoubleClick}
       onContextMenu={(e) => e.preventDefault()}
-      className={`relative w-full h-full min-h-[200px] bg-[#090c10] overflow-hidden select-none border border-[#263142] rounded-md ${
-        showingIflow && onIflowSummaryChange
-          ? 'cursor-crosshair'
-          : 'cursor-grab active:cursor-grabbing'
-      }`}
+      className={cx(
+        'relative h-full w-full min-h-[200px] select-none overflow-hidden rounded-panel bg-black',
+        showingIflow && onIflowSummaryChange ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+      )}
     >
-      <canvas ref={canvasRef} className="block w-full h-full" />
+      <canvas ref={canvasRef} className="block h-full w-full" />
 
-      {/* Orientation letters */}
-      <span className={`${orientCls} top-1 left-1/2 -translate-x-1/2`}>{orient.top}</span>
-      <span className={`${orientCls} bottom-1 left-1/2 -translate-x-1/2`}>{orient.bottom}</span>
-      <span className={`${orientCls} left-1.5 top-1/2 -translate-y-1/2`}>{orient.left}</span>
-      <span className={`${orientCls} right-1.5 top-1/2 -translate-y-1/2`}>{orient.right}</span>
+      {/* Orientation letters (which side of the patient is where) */}
+      <span className={cx(orientCls, 'inset-x-0 top-2 mx-auto')}>{orient.top}</span>
+      <span className={cx(orientCls, 'inset-x-0 bottom-2 mx-auto')}>{orient.bottom}</span>
+      <span className={cx(orientCls, 'inset-y-0 left-2 my-auto')}>{orient.left}</span>
+      <span className={cx(orientCls, 'inset-y-0 right-2 my-auto')}>{orient.right}</span>
 
-      {/* Calm Siemens DICOM 3DRA / Table-Side DynaCT 200° Spin HUD Badge (Plane A only, zero clutter when idle) */}
-      {isPlaneA && simState.dynaCt && simState.dynaCt.spinMode !== 'idle' && !replayFrameInfo && (
-        <div className="pointer-events-none absolute top-8 left-1/2 -translate-x-1/2 z-10 px-2.5 py-1 rounded bg-[#090c10]/90 border border-[#2f6ea8]/80 font-mono text-[10px] tracking-wide text-[#e6ebf1] whitespace-nowrap shadow-sm flex flex-col items-center gap-1">
-          <div>
-            {simState.dynaCt.spinMode === '3dra'
-              ? '3DRA 200° WORKING-ANGLE SPIN'
-              : 'TABLE-SIDE DYNACT SPIN'}{' '}
-            · {Math.round(clamp(simState.dynaCt.spinProgress, 0, 1) * 100)}%
+      {/* Top: plane + mode (left), beam + angle (right), then one stack of message pills */}
+      <div className="pointer-events-none absolute inset-x-2 top-2 flex flex-col gap-2">
+        <div className="flex items-start justify-between gap-8">
+          <div className={cx(hudPlate, 'min-w-0')}>
+            <div className="text-ink-1" title={isPlaneA ? 'Plane A: frontal X-ray' : 'Plane B: lateral X-ray'}>
+              {isPlaneA ? 'Frontal' : 'Lateral'}
+            </div>
+            <div className="truncate" title={modeInfo.clinical}>
+              {modeInfo.label}
+            </div>
+            {detailedHud && !replayFrameInfo && (
+              <div className="nv-hud-dim" title="Frame rate while the X-ray is on">
+                {simState.fluoroMode === 'dsa' ? '3' : '15'}{' '}
+                <span className="normal-case">{simState.fluoroMode === 'dsa' ? 'f/s' : 'p/s'}</span>
+              </div>
+            )}
           </div>
-          <div className="w-full h-[2px] rounded-full bg-[#1d293b] overflow-hidden">
+
+          <div className={cx(hudPlate, 'min-w-0 text-right')}>
+            {liveBeam ? (
+              <div className="flex items-center justify-end gap-1.5 text-warn" title="The X-ray beam is on">
+                <span className="nv-pulse h-1.5 w-1.5 rounded-full bg-warn" />
+                X-ray on
+              </div>
+            ) : replayFrameInfo ? (
+              <div className="nv-hud-dim" title="This is a recorded angiogram, not a live picture">
+                Recorded
+              </div>
+            ) : (
+              <div
+                className="nv-hud-dim"
+                title="Last image hold: the X-ray is off and the last picture stays on screen. It turns on by itself when you move a device."
+              >
+                Paused
+              </div>
+            )}
             <div
-              className="h-full bg-[#5299d3] transition-[width] duration-75"
-              style={{ width: `${Math.round(clamp(simState.dynaCt.spinProgress, 0, 1) * 100)}%` }}
-            />
+              className="nv-hud-dim"
+              title="X-ray arm angle: left / right tilt (LAO / RAO) and head / foot tilt (CRAN / CAUD). Drag the picture to change it."
+            >
+              {formatArmAngle(angles)}
+            </div>
+            {detailedHud && (
+              <>
+                <div className="nv-hud-dim" title="Field of view">
+                  FOV {angles.fovCm.toFixed(0)} <span className="normal-case">cm</span>
+                </div>
+                <div className="nv-hud-dim max-w-[180px] truncate" title={patientTag}>
+                  {patientTag}
+                </div>
+              </>
+            )}
           </div>
         </div>
-      )}
 
-      {/* Calm Siemens DICOM Cine Review / syngo iFlow Banner (clean clearance below S orientation letter) */}
-      {replayFrameInfo && (
-        <div className="pointer-events-none absolute top-8 left-1/2 -translate-x-1/2 z-10 px-2.5 py-0.5 rounded bg-[#090c10]/90 border border-[#263142] font-mono text-[10px] tracking-wide text-[#e6ebf1] whitespace-nowrap shadow-sm">
-          {showingIflow ? (
-            <>
-              iFLOW PARAMETRIC TTP · 0.0–{replayFrameInfo.maxTimeSec.toFixed(1)}s
-              {onIflowSummaryChange ? (compact ? ' · CLICK ROI' : ' · CLICK TO PLACE ROI') : ''}
-            </>
-          ) : (
-            <>
-              CINE REVIEW · F{replayFrameInfo.frameNum}/{replayFrameInfo.total} ·{' '}
-              {replayFrameInfo.elapsedSec.toFixed(1)}s · {replayFrameInfo.phase.toUpperCase()}
-            </>
+        <div className="flex flex-col items-center gap-1.5">
+          {spinMode !== 'idle' && !replayFrameInfo && (
+            <div
+              className={pill}
+              title={
+                spinMode === '3dra'
+                  ? '3D rotational angiography (3DRA) spin'
+                  : 'Cone-beam CT (DynaCT) spin'
+              }
+            >
+              <span>
+                {spinMode === '3dra' ? '3D spin' : 'CT scan'} · {spinPercent}%
+              </span>
+              <span className="h-1 w-12 overflow-hidden rounded-full bg-surface-3">
+                <span className="block h-full rounded-full bg-accent" style={{ width: `${spinPercent}%` }} />
+              </span>
+            </div>
+          )}
+
+          {replayFrameInfo &&
+            (showingIflow ? (
+              <div className={pill} title="Parametric time-to-peak map (iFlow)">
+                <span className="truncate">
+                  Colour flow map{compact ? '' : ` · time to peak 0–${replayFrameInfo.maxTimeSec.toFixed(1)} s`}
+                  {onIflowSummaryChange ? ' · click to place a marker' : ''}
+                </span>
+              </div>
+            ) : (
+              <div className={pill} title="Cine review of the recorded angiogram">
+                <span className="truncate">
+                  Replay · frame {replayFrameInfo.frameNum} of {replayFrameInfo.total} ·{' '}
+                  {replayFrameInfo.elapsedSec.toFixed(1)} s ·{' '}
+                  {replayFrameInfo.phase === 'mask' ? 'before contrast' : replayFrameInfo.phase}
+                </span>
+              </div>
+            ))}
+
+          {examWarning && (
+            <div
+              role="status"
+              className="pointer-events-auto flex max-w-full items-start gap-2 rounded-[14px] bg-surface-1/90 px-3 py-1.5 text-12 text-ink-1 nv-fade"
+            >
+              <AlertTriangle
+                aria-hidden="true"
+                className={cx(
+                  'mt-px h-3.5 w-3.5 shrink-0',
+                  examWarning.severity === 'critical' ? 'nv-alarm text-danger' : 'text-warn'
+                )}
+              />
+              <span className="min-w-0">{examWarning.message}</span>
+            </div>
+          )}
+
+          {showRoadmapHint && (
+            <div className={pill}>
+              <RichHint
+                className="truncate"
+                text={
+                  compact
+                    ? 'Hold [C] to puff contrast, then press [R]'
+                    : 'No roadmap yet. Hold [C] to puff contrast, then press [R]'
+                }
+              />
+            </div>
+          )}
+
+          {showSteerHint && bif && (
+            <div className={pill}>
+              {branchAligned ? (
+                <>
+                  <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  <span className="shrink-0 font-medium text-accent">Aligned</span>
+                  <span className="min-w-0 truncate text-ink-2">with {bif.selectedBranchName}</span>
+                </>
+              ) : (
+                <>
+                  <RichHint className="shrink-0" text="Branch ahead — tap [A] [D] to aim for" />
+                  <span className="min-w-0 truncate font-medium">{bif.selectedBranchName}</span>
+                </>
+              )}
+            </div>
           )}
         </div>
-      )}
+      </div>
 
-      {/* Top-left: plane, mode/phase (synced to Cine Review / iFlow), beam status */}
-      <div className={`${hud} top-1.5 left-2`}>
-        <div className="font-semibold tracking-wide">
-          {isPlaneA ? 'A' : 'B'} {compact ? '' : isPlaneA ? 'FRONTAL' : 'LATERAL'}
-        </div>
-        <div>
-          {showingIflow
-            ? 'iFLOW · TTP'
-            : replayFrameInfo
-            ? `DSA · ${replayFrameInfo.phase.toUpperCase()}`
-            : `${modeLabel}${phaseLabel ? ` · ${phaseLabel}` : ''}`}
-        </div>
-        <div>
-          {showingIflow ? (
-            <span className="text-[#7db8e8]">PARAMETRIC</span>
-          ) : replayFrameInfo ? (
-            <span className="text-[#7db8e8]">REPLAY</span>
-          ) : liveBeam ? (
-            <span className="text-[#d99b26]">● {simState.fluoroMode === 'dsa' ? '3 f/s' : '15 p/s'}</span>
-          ) : (
-            <span className="text-[#9aa6b4]">LIH</span>
-          )}
+      {/* Bottom-left: what you are holding (+ exposure and vessel shift in detailed mode) */}
+      <div className={cx(hudPlate, 'absolute bottom-2 left-2')}>
+        {detailedHud && (
+          <div className="nv-hud-dim" title="X-ray tube voltage and current">
+            {exposure.kVp} <span className="normal-case">kV</span> · {exposure.mA}{' '}
+            <span className="normal-case">mA</span>
+          </div>
+        )}
+        {detailedHud && shiftMm > 0.5 && (
+          <div className="nv-hud-dim" title="How far the devices are pushing the arteries out of place">
+            Vessel shift {shiftMm.toFixed(1)} <span className="normal-case">mm</span>
+          </div>
+        )}
+        <div className="flex items-center gap-1.5" title={`Selected device: ${activeDeviceMeta.clinical}`}>
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: activeDeviceMeta.color }}
+          />
+          {activeDeviceMeta.short}
         </div>
       </div>
 
-      {/* Top-right: geometry + patient */}
-      <div className={`${hud} top-1.5 right-2 text-right`}>
-        <div className="font-semibold">
-          {formatLaoRao(angles.laoRao)} {formatCranCaud(angles.cranCaud)}
-        </div>
-        <div>FOV {angles.fovCm.toFixed(0)} cm</div>
-        {!compact && <div className="text-[#9aa6b4] truncate max-w-[180px]">{patientTag}</div>}
-      </div>
-
-      {/* Bottom-left: exposure + device */}
-      <div className={`${hud} bottom-1.5 left-2`}>
-        <div>
-          {exposure.kVp} kV {exposure.mA} mA
-        </div>
-        {activeDeviceObj && <div className="truncate max-w-[160px]">{activeDeviceObj.shortName}</div>}
-        {shiftMm > 0.5 && <div className="text-[#9aa6b4]">Shift {shiftMm.toFixed(1)} mm</div>}
-      </div>
-
-      {/* Bottom-right: calibrated 10 mm scale bar */}
-      <div className={`${hud} bottom-1.5 right-2 flex flex-col items-end gap-0.5`}>
-        <div className="relative h-1.5" style={{ width: `${scale10MmPx}px` }}>
-          <div className="absolute left-0 right-0 top-1/2 h-px bg-[#d6dde6]" />
-          <div className="absolute left-0 top-0 bottom-0 w-px bg-[#d6dde6]" />
-          <div className="absolute right-0 top-0 bottom-0 w-px bg-[#d6dde6]" />
-        </div>
-        <div>10 mm</div>
-      </div>
-
-      {simState.fluoroMode === 'roadmap' && !simState.contrast.roadmapCaptured && (
-        <div className={`${hud} top-12 left-1/2 -translate-x-1/2 text-center text-[#d99b26]`}>
-          Inject contrast (C), then press R to capture roadmap
-        </div>
-      )}
-
-      {activeWarning && (
+      {/* Bottom-right: reset control (only after the view was changed) above the 10 mm scale bar */}
+      <div className="pointer-events-none absolute bottom-2 right-2 flex flex-col items-end gap-2">
+        {showResetView && (
+          <Button
+            size="sm"
+            className="pointer-events-auto nv-fade"
+            icon={<RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />}
+            title="Go back to the recommended angle, position and zoom for this case"
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onClick={handleResetView}
+          >
+            Reset view
+          </Button>
+        )}
         <div
-          className={`pointer-events-none absolute top-12 left-1/2 -translate-x-1/2 z-10 max-w-[85%] px-2.5 py-1 rounded-sm bg-[#11161f]/95 border border-[#263142] border-l-2 font-mono text-[10.5px] text-[#e6ebf1] truncate ${
-            activeWarning.severity === 'critical' ? 'border-l-[#dc2626]' : 'border-l-[#d99b26]'
-          }`}
+          className={cx(hudPlate, 'flex flex-col items-end gap-1')}
+          title="Scale: the bar is 10 mm long at the centre of the picture"
         >
-          {activeWarning.message}
+          <div className="relative h-1.5" style={{ width: `${scale10MmPx}px` }}>
+            <div className="absolute inset-x-0 top-1/2 h-px bg-ink-2" />
+            <div className="absolute inset-y-0 left-0 w-px bg-ink-2" />
+            <div className="absolute inset-y-0 right-0 w-px bg-ink-2" />
+          </div>
+          <div className="normal-case">10 mm</div>
         </div>
-      )}
-
-      {!simState.examMode && bif && simState.coaxial.activeDevice === 'microwire' && (
-        <div className={`${hud} bottom-12 left-1/2 -translate-x-1/2 whitespace-nowrap text-center`}>
-          Steer → {bif.selectedBranchName}
-          <span className="text-[#9aa6b4]"> (alt {bif.alternativeBranchName}) </span>
-          {Math.round(Math.max(0, (bif.alignmentScore + 1) * 50))}%
-        </div>
-      )}
+      </div>
     </div>
   );
 };

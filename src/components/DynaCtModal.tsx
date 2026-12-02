@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Scan, X } from 'lucide-react';
+import { Check, TriangleAlert } from 'lucide-react';
 import type { ClinicalCase, PerforationState } from '../types/simulation';
 import { renderDynaCtSlice, type DynaCtSliceImage } from '../engine/dynaCtReconstructor';
+import { caseDisplayName } from '../data/glossary';
+import { Button, Dialog, SliderRow, cx } from './ui';
 
 export interface DynaCtModalProps {
   open: boolean;
@@ -15,9 +17,10 @@ export interface DynaCtModalProps {
 const SliceCanvas: React.FC<{
   image: DynaCtSliceImage;
   planeTitle: string;
+  planeHint: string;
   sliceFrac: number;
   onChangeSlice: (next: number) => void;
-}> = ({ image, planeTitle, sliceFrac, onChangeSlice }) => {
+}> = ({ image, planeTitle, planeHint, sliceFrac, onChangeSlice }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -34,42 +37,32 @@ const SliceCanvas: React.FC<{
   }, [image]);
 
   return (
-    <div className="rounded-md bg-[#0b0f15] border border-[#252f3f] p-2 flex flex-col gap-2">
-      <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-        <span className="font-sans font-semibold text-slate-200">{planeTitle}</span>
-        <span className={image.sahDetected ? 'text-[#fca5a5] font-semibold' : 'text-slate-400'}>
-          Peak +{Math.round(image.peakHyperdensityHu)} HU
-        </span>
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="nv-well aspect-square w-full">
+        <canvas ref={canvasRef} width={224} height={224} className="block h-full w-full" />
+        <div className="nv-hud absolute left-3 top-2.5">{planeTitle}</div>
+        <div className="nv-hud nv-hud-dim absolute right-3 top-2.5">{Math.round(sliceFrac * 100)}%</div>
       </div>
-
-      <div className="relative rounded bg-black border border-[#1f2937] flex items-center justify-center overflow-hidden">
-        <canvas
-          ref={canvasRef}
-          width={224}
-          height={224}
-          className="w-[224px] h-[224px] block"
-        />
-        <div className="pointer-events-none absolute top-1.5 left-2 text-[9.5px] font-mono text-slate-400/90">
-          W:90 L:40 HU
-        </div>
-        <div className="pointer-events-none absolute top-1.5 right-2 text-[9.5px] font-mono text-slate-400/90 tabular-nums">
-          {Math.round(sliceFrac * 100)}%
-        </div>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <span className="text-[10px] font-mono text-slate-500 shrink-0">Slice</span>
-        <input
-          type="range"
-          min={0.12}
-          max={0.88}
-          step={0.02}
-          value={sliceFrac}
-          onChange={(e) => onChangeSlice(Number(e.target.value))}
-          aria-label={`${planeTitle} slice position`}
-          className="cath-slider flex-1"
-        />
-      </div>
+      <SliderRow
+        label={`Slice · ${planeHint}`}
+        valueLabel={
+          image.sahDetected ? (
+            <span className="inline-flex items-center gap-1.5 text-danger">
+              <TriangleAlert className="h-3.5 w-3.5" />
+              Bleeding · +{Math.round(image.peakHyperdensityHu)} HU
+            </span>
+          ) : (
+            <span className="font-normal text-ink-3" title="Brightest point in this slice, in Hounsfield units">
+              Brightest +{Math.round(image.peakHyperdensityHu)} HU
+            </span>
+          )
+        }
+        min={0.12}
+        max={0.88}
+        step={0.02}
+        value={sliceFrac}
+        onChange={onChangeSlice}
+      />
     </div>
   );
 };
@@ -85,7 +78,7 @@ export const DynaCtModal: React.FC<DynaCtModalProps> = ({
   const [axialFrac, setAxialFrac] = useState<number>(0.5);
   const [coronalFrac, setCoronalFrac] = useState<number>(0.5);
 
-  // Recenter slices dead-center on any active perforation site (matching dynaCtReconstructor bounds)
+  // Centre both slices on the puncture site, if there is one (same bounds as dynaCtReconstructor)
   useEffect(() => {
     if (!open) return;
     if (perforation?.position) {
@@ -125,7 +118,8 @@ export const DynaCtModal: React.FC<DynaCtModalProps> = ({
     }
   }, [open, perforation?.position, clinicalCase.volume]);
 
-  // Esc key closes DynaCT viewer cleanly
+  // Escape closes only this dialog: capture phase + stopPropagation, so whatever opened it
+  // (Results or the procedure screen) does not also react to the key.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -177,105 +171,87 @@ export const DynaCtModal: React.FC<DynaCtModalProps> = ({
     Boolean(perforation && (perforation.active || perforation.extravasationMl > 0.12));
   const peakHu = Math.round(Math.max(axialImg.peakHyperdensityHu, coronalImg.peakHyperdensityHu));
 
+  const bleed = perforation?.extravasationMl ?? 0;
+  const irritated = !sahDetected && wallTraumaEvents >= 2;
+  const nextStep = sahDetected
+    ? perforation?.sealed
+      ? 'The leak is sealed. Stop here: in a real case you would now call the intensive care team and reverse the blood thinner.'
+      : 'Keep the balloon inflated to pause blood flow until the bleeding stops.'
+    : irritated
+      ? 'It is safe to continue, but go gently: the artery wall has been irritated.'
+      : 'It is safe to continue.';
+  const clinicalLine = sahDetected
+    ? `${axialImg.summaryText} ${
+        perforation?.sealed
+          ? 'Arterial tear sealed by balloon tamponade.'
+          : `Active bleed${bleed > 0 ? `, ${bleed.toFixed(1)} mL so far` : ''}.`
+      }`
+    : `${axialImg.summaryText} Brightest point +${peakHu} HU.`;
+
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3"
-      onClick={onClose}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Table-Side syngo DynaCT Cone-Beam CT"
-        className="w-full max-w-[660px] max-h-[92vh] flex flex-col rounded-lg bg-[#11161f] border border-[#324156] shadow-[0_20px_60px_rgba(0,0,0,0.75)] overflow-hidden select-none"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="px-4 py-2.5 border-b border-[#252f3f] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Scan className="w-4 h-4 text-[#8cc0ea] shrink-0" />
-            <div className="min-w-0">
-              <h2 className="text-[14px] font-semibold text-slate-50 leading-tight truncate">
-                Table-Side syngo DynaCT · Hemorrhage Check
-              </h2>
-              <p className="text-[11px] text-slate-400 truncate">
-                200° Flat-Panel Cone-Beam CT · Brain Window (W:90 L:40 HU) · {clinicalCase.occlusionLabel}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-100 hover:bg-[#1b2230] shrink-0"
-            title="Close (Esc)"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="p-3.5 space-y-3 overflow-y-auto">
-          {/* Clinical Verdict Banner */}
-          <div
-            className={`rounded-md border px-3 py-2 flex items-start gap-2.5 ${
-              sahDetected
-                ? 'bg-[#281215] border-[#cf4a4a]/65 text-[#fca5a5]'
-                : 'bg-[#0e2119] border-[#2d936c]/60 text-[#86efac]'
-            }`}
-          >
-            {sahDetected ? (
-              <AlertTriangle className="w-4 h-4 text-[#ef4444] shrink-0 mt-0.5" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 text-[#2d936c] shrink-0 mt-0.5" />
-            )}
-            <div className="min-w-0">
-              <div className="font-mono text-[12px] font-bold tracking-wide">
-                {sahDetected
-                  ? `HYPERDENSE SAH / CONTRAST EXTRAVASATION DETECTED (+${peakHu} HU)`
-                  : `NO INTRACRANIAL HEMORRHAGE (Peak +${peakHu} HU)`}
-              </div>
-              <div className="text-[11.5px] opacity-90 leading-snug mt-0.5">
-                {sahDetected
-                  ? `${axialImg.summaryText} Extravasation ${(perforation?.extravasationMl ?? 0).toFixed(1)} mL · ${
-                      perforation?.sealed
-                        ? 'Arterial rent sealed via BGC tamponade — notify neuro-ICU & reverse heparin.'
-                        : 'Active bleed — maintain BGC flow arrest until hemostasis.'
-                    }`
-                  : axialImg.summaryText}
-              </div>
-            </div>
-          </div>
-
-          {/* Axial & Coronal Brain-Window Canvases */}
-          <div className="grid grid-cols-2 gap-3">
-            <SliceCanvas
-              image={axialImg}
-              planeTitle="Axial Brain Window"
-              sliceFrac={axialFrac}
-              onChangeSlice={setAxialFrac}
-            />
-            <SliceCanvas
-              image={coronalImg}
-              planeTitle="Coronal Brain Window"
-              sliceFrac={coronalFrac}
-              onChangeSlice={setCoronalFrac}
-            />
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="px-4 py-2 border-t border-[#252f3f] flex items-center justify-between gap-2 shrink-0">
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-            Contrast administered: {contrastUsedMl.toFixed(1)} mL · Wall events: {wallTraumaEvents}
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="CT check for bleeding"
+      subtitle={
+        <span title="Cone-beam CT (DynaCT) from a 200° spin of the X-ray arm · brain window, W 90 / L 40 HU">
+          {caseDisplayName(clinicalCase.occlusionLabel)} · scan taken on the table
+        </span>
+      }
+      widthClass="max-w-2xl"
+      zClass="z-[60]"
+      closeOnEscape={false}
+      footer={
+        <>
+          <span className="text-12 text-ink-3">
+            Contrast used {contrastUsedMl.toFixed(1)} mL · {wallTraumaEvents} wall{' '}
+            {wallTraumaEvents === 1 ? 'alert' : 'alerts'}
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="hosp-btn hosp-btn-primary h-8 px-4 text-[12px]"
+          <Button variant="primary" onClick={onClose} shortcut="Esc">
+            Done
+          </Button>
+        </>
+      }
+    >
+      <div className="flex select-none flex-col gap-4 pt-1">
+        {/* Verdict */}
+        <div
+          role="status"
+          className={cx('flex items-start gap-3 rounded-panel p-4', sahDetected ? 'bg-danger/10' : 'bg-accent/10')}
+        >
+          <span
+            className={cx(
+              'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full',
+              sahDetected ? 'bg-danger/20 text-danger' : 'bg-accent/20 text-accent'
+            )}
           >
-            Close
-          </button>
+            {sahDetected ? <TriangleAlert className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+          </span>
+          <div className="min-w-0">
+            <div className="nv-title">{sahDetected ? 'Bleeding detected' : 'No bleeding seen'}</div>
+            <p className="m-0 mt-1 text-14 text-ink-1">{nextStep}</p>
+            <p className="m-0 mt-2 text-12 text-ink-2">{clinicalLine}</p>
+          </div>
+        </div>
+
+        {/* Two views of the brain */}
+        <div className="grid grid-cols-2 gap-4">
+          <SliceCanvas
+            image={axialImg}
+            planeTitle="Axial"
+            planeHint="seen from above"
+            sliceFrac={axialFrac}
+            onChangeSlice={setAxialFrac}
+          />
+          <SliceCanvas
+            image={coronalImg}
+            planeTitle="Coronal"
+            planeHint="seen from the front"
+            sliceFrac={coronalFrac}
+            onChangeSlice={setCoronalFrac}
+          />
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 };
