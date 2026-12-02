@@ -1,48 +1,98 @@
-@import '@fontsource-variable/geist/wght.css';
-@import '@fontsource-variable/geist-mono/wght.css';
+@import '@fontsource/barlow/300.css';
+@import '@fontsource/barlow/400.css';
+@import '@fontsource/barlow/500.css';
+@import '@fontsource/barlow/600.css';
+@import '@fontsource/barlow/700.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+@import '@fontsource/ibm-plex-mono/600.css';
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 /* ==========================================================================
-   NeuroVIST v10 — "Graphite & Mint" design system
+   TORQ M1 — Wetzlar Precision Design System
 
-   Principles
-   - Warm, neutral graphite chrome that recedes behind the imagery.
-   - Image wells (X-ray, 3D, CT) are the darkest thing on screen.
-   - Elevation by tone, not borders: canvas → surface-1 → surface-2 → surface-3.
-   - ONE accent (mint). It marks the next step, the selected item and focus.
-   - Amber is reserved for "X-ray beam on" and cautions; red for hazards.
-   - Nothing smaller than 12px, except 11px mono overlays on the image wells.
+   Default: `torq-glacier` (Vulcanite & Glacier · Glacier Blue dot #5bb6df)
+   Switchable live via `data-brand` on <html>:
+     - torq-glacier : TORQ M1 — Vulcanite & Glacier (Barlow + IBM Plex Mono)
+     - torq-red     : TORQ M1 — Wetzlar Red        (Barlow + IBM Plex Mono)
 
    Colours are RGB triplets so Tailwind can apply alpha: rgb(var(--c-accent) / 0.12)
    ========================================================================== */
 
-:root {
-  --c-canvas: 15 15 14; /* #0f0f0e */
-  --c-surface-1: 23 23 22; /* #171716 */
-  --c-surface-2: 31 31 29; /* #1f1f1d */
-  --c-surface-3: 41 41 39; /* #292927 */
-  --c-line: 46 46 43; /* #2e2e2b */
-  --c-line-strong: 62 62 58; /* #3e3e3a */
+:root,
+:root[data-brand='torq-glacier'] {
+  /* Wetzlar Vulcanite & Glacier · Glacier Blue dot (#5bb6df) */
+  --c-canvas: 14 15 18; /* #0e0f12 — deep vulcanite */
+  --c-surface-1: 18 19 22; /* #121316 — primary vulcanite chassis */
+  --c-surface-2: 27 29 34; /* #1b1d22 — machined recessed surface */
+  --c-surface-3: 37 40 47; /* #25282f — elevated control surface */
+  --c-line: 46 50 58; /* #2e323a — crisp 1px machined rule */
+  --c-line-strong: 71 77 89; /* #474d59 */
   --c-well: 0 0 0;
 
-  --c-ink-1: 238 238 234; /* #eeeeea — primary text */
-  --c-ink-2: 168 168 161; /* #a8a8a1 — secondary text */
-  --c-ink-3: 140 140 133; /* #8c8c85 — tertiary text (not on surface-3) */
+  --c-ink-1: 238 243 246; /* #eef3f6 — Ice Highlight */
+  --c-ink-2: 185 193 202; /* #b9c1ca — brushed silver ink */
+  --c-ink-3: 136 144 156; /* #88909c — slate technical labels */
 
-  --c-accent: 110 231 197; /* #6ee7c5 */
-  --c-accent-hover: 139 240 211; /* #8bf0d3 */
-  --c-accent-press: 82 207 173; /* #52cfad */
-  --c-on-accent: 6 37 28; /* #06251c */
+  --c-accent: 91 182 223; /* #5bb6df — Glacier Blue dot */
+  --c-accent-hover: 127 200 232; /* #7fc8e8 — Vasa Glacier tint */
+  --c-accent-press: 63 156 199; /* #3f9cc7 */
+  --c-on-accent: 8 23 34; /* #081722 */
 
-  --c-warn: 245 181 68; /* #f5b544 — X-ray on, caution */
-  --c-danger: 255 122 107; /* #ff7a6b — hazard */
-  --c-info: 124 184 242; /* #7cb8f2 */
+  --c-warn: 235 174 62; /* #ebae3e — X-ray on, caution */
+  --c-danger: 224 88 82; /* #e05852 — hazard */
+  --c-info: 127 200 232; /* #7fc8e8 */
 
-  --radius-control: 8px;
-  --radius-panel: 12px;
+  --font-sans: 'Barlow', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  --radius-control: 3px;
+  --radius-panel: 4px;
+  --radius-chip: 2px;
+  --card-border-alpha: 0.9;
+  --heading-tracking: 0.01em;
+  --display-weight: 600;
+  --shadow-popover: 0 18px 48px rgb(0 0 0 / 0.62);
+  --scrim-bg: rgb(6 8 10 / 0.72);
+
+  color-scheme: dark;
+}
+
+:root[data-brand='torq-red'] {
+  /* Wetzlar Vulcanite & Aluminum White · Wetzlar Red (#c81e1e) */
+  --c-canvas: 13 14 17; /* #0d0e11 */
+  --c-surface-1: 18 19 22; /* #121316 — Vulcanite */
+  --c-surface-2: 26 28 33; /* #1a1c21 */
+  --c-surface-3: 37 40 46; /* #25282e */
+  --c-line: 45 48 56; /* #2d3038 */
+  --c-line-strong: 70 75 86; /* #464b56 */
+  --c-well: 0 0 0;
+
+  --c-ink-1: 245 246 247; /* #f5f6f7 — Aluminum White */
+  --c-ink-2: 184 188 196; /* #b8bcc4 */
+  --c-ink-3: 136 141 151; /* #888d97 */
+
+  --c-accent: 214 48 48; /* #d63030 — legible Wetzlar Crimson on dark */
+  --c-accent-hover: 230 66 66; /* #e64242 */
+  --c-accent-press: 184 28 28; /* #b81c1c */
+  --c-on-accent: 250 250 250; /* #fafafa */
+
+  --c-warn: 235 174 62;
+  --c-danger: 239 83 80;
+  --c-info: 147 188 230;
+
+  --font-sans: 'Barlow', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  --radius-control: 2px;
+  --radius-panel: 3px;
+  --radius-chip: 2px;
+  --card-border-alpha: 0.95;
+  --heading-tracking: 0.015em;
+  --display-weight: 600;
+  --shadow-popover: 0 18px 48px rgb(0 0 0 / 0.65);
+  --scrim-bg: rgb(5 6 8 / 0.72);
 
   color-scheme: dark;
 }
@@ -58,12 +108,15 @@
     overflow: hidden;
     background-color: rgb(var(--c-canvas));
     color: rgb(var(--c-ink-1));
-    font-family: 'Geist Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--font-sans);
     font-size: 14px;
     line-height: 1.4;
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    transition:
+      background-color 0.16s ease,
+      color 0.16s ease;
   }
 
   * {
@@ -96,14 +149,16 @@
   .nv-card {
     background: rgb(var(--c-surface-1));
     border-radius: var(--radius-panel);
+    box-shadow: inset 0 0 0 1px rgb(var(--c-line) / var(--card-border-alpha));
   }
 
   .nv-inset {
     background: rgb(var(--c-surface-2));
     border-radius: var(--radius-control);
+    box-shadow: inset 0 0 0 1px rgb(var(--c-line) / calc(var(--card-border-alpha) * 0.7));
   }
 
-  /* Image well: X-ray / 3D / CT monitors. No border, darkest element on screen. */
+  /* Image well: X-ray / 3D / CT monitors. Darkest element on screen. */
   .nv-well {
     position: relative;
     background: rgb(var(--c-well));
@@ -116,7 +171,11 @@
     border-radius: var(--radius-panel);
     box-shadow:
       0 0 0 1px rgb(var(--c-line)),
-      0 16px 48px rgb(0 0 0 / 0.55);
+      var(--shadow-popover);
+  }
+
+  .nv-scrim {
+    background: var(--scrim-bg);
   }
 
   .nv-divider {
@@ -135,35 +194,35 @@
   .nv-title {
     font-size: 16px;
     line-height: 22px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
+    font-weight: var(--display-weight);
+    letter-spacing: var(--heading-tracking);
     color: rgb(var(--c-ink-1));
   }
 
   .nv-display {
     font-size: 28px;
     line-height: 34px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
+    font-weight: var(--display-weight);
+    letter-spacing: var(--heading-tracking);
     color: rgb(var(--c-ink-1));
   }
 
   /* Monospace overlay text drawn on top of image wells (DICOM-style corners) */
   .nv-hud {
-    font-family: 'Geist Mono Variable', ui-monospace, SFMono-Regular, monospace;
+    font-family: var(--font-mono);
     font-size: 11px;
     line-height: 15px;
     font-weight: 500;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: rgb(201 201 194);
+    color: rgb(212 216 222);
     text-shadow: 0 1px 2px rgb(0 0 0 / 0.85);
     pointer-events: none;
     user-select: none;
   }
 
   .nv-hud-dim {
-    color: rgb(var(--c-ink-3));
+    color: rgb(156 163 175);
   }
 
   /* ---------- Buttons ---------- */
@@ -185,6 +244,7 @@
     white-space: nowrap;
     cursor: pointer;
     user-select: none;
+    box-shadow: inset 0 0 0 1px rgb(var(--c-line) / calc(var(--card-border-alpha) * 0.65));
     transition:
       background-color 0.12s ease,
       color 0.12s ease,
@@ -221,7 +281,7 @@
     padding: 0 20px;
     font-size: 14px;
     font-weight: 600;
-    border-radius: 10px;
+    border-radius: var(--radius-control);
   }
 
   /* The ONE primary action per screen */
@@ -229,6 +289,7 @@
     background: rgb(var(--c-accent));
     color: rgb(var(--c-on-accent));
     font-weight: 600;
+    box-shadow: none;
   }
 
   .nv-btn-primary:hover {
@@ -246,6 +307,7 @@
   .nv-btn-ghost {
     background: transparent;
     color: rgb(var(--c-ink-2));
+    box-shadow: none;
   }
 
   .nv-btn-ghost:hover {
@@ -262,7 +324,7 @@
   .nv-btn-on {
     background: rgb(var(--c-surface-3));
     color: rgb(var(--c-ink-1));
-    box-shadow: inset 0 0 0 1.5px rgb(var(--c-accent) / 0.9);
+    box-shadow: inset 0 0 0 1.5px rgb(var(--c-accent) / 0.92);
   }
 
   .nv-btn-on:hover {
@@ -283,6 +345,7 @@
   .nv-btn-danger {
     background: rgb(var(--c-danger) / 0.14);
     color: rgb(var(--c-danger));
+    box-shadow: none;
   }
 
   .nv-btn-danger:hover {
@@ -291,23 +354,24 @@
 
   .nv-btn-danger-solid {
     background: rgb(var(--c-danger));
-    color: rgb(40 8 4);
+    color: rgb(255 255 255);
     font-weight: 600;
+    box-shadow: none;
   }
 
   .nv-btn-danger-solid:hover {
-    background: rgb(255 146 133);
+    filter: brightness(1.08);
   }
 
   /* "This is what to press next" — applied by the coach to an existing control */
   .nv-next {
-    background: rgb(var(--c-accent) / 0.12);
+    background: rgb(var(--c-accent) / 0.14);
     box-shadow: inset 0 0 0 1.5px rgb(var(--c-accent));
     animation: nv-next-pulse 1.8s ease-in-out infinite;
   }
 
   .nv-next:hover {
-    background: rgb(var(--c-accent) / 0.18);
+    background: rgb(var(--c-accent) / 0.2);
   }
 
   /* ---------- Small parts ---------- */
@@ -318,10 +382,10 @@
     min-width: 20px;
     height: 20px;
     padding: 0 5px;
-    border-radius: 5px;
+    border-radius: calc(var(--radius-control) * 0.7);
     background: rgb(var(--c-surface-3));
     color: rgb(var(--c-ink-1));
-    font-family: 'Geist Mono Variable', ui-monospace, SFMono-Regular, monospace;
+    font-family: var(--font-mono);
     font-size: 11px;
     line-height: 1;
     font-weight: 500;
@@ -340,7 +404,7 @@
     gap: 6px;
     height: 22px;
     padding: 0 8px;
-    border-radius: 9999px;
+    border-radius: var(--radius-chip);
     background: rgb(var(--c-surface-2));
     color: rgb(var(--c-ink-2));
     font-size: 12px;
@@ -350,22 +414,22 @@
   }
 
   .nv-chip-accent {
-    background: rgb(var(--c-accent) / 0.13);
+    background: rgb(var(--c-accent) / 0.15);
     color: rgb(var(--c-accent));
   }
 
   .nv-chip-warn {
-    background: rgb(var(--c-warn) / 0.14);
+    background: rgb(var(--c-warn) / 0.16);
     color: rgb(var(--c-warn));
   }
 
   .nv-chip-danger {
-    background: rgb(var(--c-danger) / 0.14);
+    background: rgb(var(--c-danger) / 0.15);
     color: rgb(var(--c-danger));
   }
 
   .nv-chip-info {
-    background: rgb(var(--c-info) / 0.14);
+    background: rgb(var(--c-info) / 0.15);
     color: rgb(var(--c-info));
   }
 
@@ -375,8 +439,9 @@
     align-items: center;
     gap: 2px;
     padding: 2px;
-    border-radius: 10px;
+    border-radius: calc(var(--radius-control) + 1px);
     background: rgb(var(--c-surface-2));
+    box-shadow: inset 0 0 0 1px rgb(var(--c-line) / calc(var(--card-border-alpha) * 0.7));
   }
 
   .nv-seg-item {
@@ -387,7 +452,7 @@
     height: 30px;
     padding: 0 12px;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-control);
     background: transparent;
     color: rgb(var(--c-ink-2));
     font-size: 13px;
@@ -405,9 +470,11 @@
 
   .nv-seg-item[aria-pressed='true'],
   .nv-seg-item[aria-selected='true'] {
-    background: rgb(var(--c-surface-3));
+    background: rgb(var(--c-surface-1));
     color: rgb(var(--c-ink-1));
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+    box-shadow:
+      0 0 0 1px rgb(var(--c-line) / 0.8),
+      0 1px 2px rgb(0 0 0 / 0.22);
   }
 
   .nv-seg-item:disabled {
@@ -465,6 +532,7 @@
     background: rgb(var(--c-surface-2));
     color: rgb(var(--c-ink-1));
     font-size: 13px;
+    box-shadow: inset 0 0 0 1px rgb(var(--c-line) / calc(var(--card-border-alpha) * 0.7));
   }
 
   .nv-link {

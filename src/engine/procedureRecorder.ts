@@ -6,6 +6,7 @@ import type {
   SimulationState,
 } from '../types/simulation';
 import { computeProficiencyBreakdown } from './metricsEngine';
+import { getBrand } from '../state/brand';
 
 const MAX_TIMELINE_SAMPLES = 600;
 const MIN_SAMPLE_INTERVAL_SEC = 0.5;
@@ -254,44 +255,47 @@ export function exportProcedureReportHtml(
           )
           .join('');
 
+  const brand = getBrand();
+  const reportAccent = brand.id === 'torq-red' ? '#c81e1e' : '#248abc';
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>NeuroVIST Clinical Procedure Note — ${escapeHtml(clinicalCase.occlusionLabel)}</title>
+<title>${escapeHtml(brand.productName)} Clinical Procedure Note — ${escapeHtml(clinicalCase.occlusionLabel)}</title>
 <style>
   @page { size: letter; margin: 14mm; }
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; color: #0f172a; background: #fff; margin: 0; padding: 20px; font-size: 12px; line-height: 1.4; }
+  body { font-family: 'Barlow', -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; color: #121316; background: #fff; margin: 0; padding: 20px; font-size: 12px; line-height: 1.4; }
   .wrap { max-width: 820px; margin: 0 auto; }
-  header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #1e3a5f; padding-bottom: 10px; margin-bottom: 14px; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid ${reportAccent}; padding-bottom: 10px; margin-bottom: 14px; }
   header h1 { margin: 0; font-size: 18px; color: #0f172a; letter-spacing: -0.01em; }
   header .sub { font-size: 11px; color: #475569; margin-top: 2px; }
-  header .meta { text-align: right; font-family: ui-monospace, monospace; font-size: 10.5px; color: #475569; }
+  header .meta { text-align: right; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 10.5px; color: #475569; }
   .banner { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; margin-bottom: 14px; }
-  .card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
-  .mtici { font-size: 24px; font-weight: 800; font-family: ui-monospace, monospace; color: #047857; }
-  .badge { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 10px; font-weight: 700; font-family: ui-monospace, monospace; border: 1px solid #94a3b8; color: #1e293b; margin-left: 6px; }
+  .card { border: 1px solid #cbd5e1; border-radius: 4px; padding: 10px 12px; background: #f8fafc; }
+  .mtici { font-size: 24px; font-weight: 800; font-family: 'IBM Plex Mono', ui-monospace, monospace; color: #047857; }
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 3px; font-size: 10px; font-weight: 700; font-family: 'IBM Plex Mono', ui-monospace, monospace; border: 1px solid #94a3b8; color: #1e293b; margin-left: 6px; }
   .badge.fpe { border-color: #059669; color: #047857; background: #ecfdf5; }
   .badge.exam { border-color: #b45309; color: #92400e; background: #fffbeb; }
   .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }
-  .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 9px; }
+  .kpi { border: 1px solid #cbd5e1; border-radius: 4px; padding: 7px 9px; }
   .kpi .k { font-size: 10px; text-transform: uppercase; color: #64748b; }
-  .kpi .v { font-size: 15px; font-weight: 700; font-family: ui-monospace, monospace; margin-top: 2px; }
+  .kpi .v { font-size: 15px; font-weight: 700; font-family: 'IBM Plex Mono', ui-monospace, monospace; margin-top: 2px; }
   .section { margin-bottom: 14px; page-break-inside: avoid; }
   .section h2 { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #334155; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin: 0 0 8px 0; }
   .dsa-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .dsa-card { margin: 0; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; background: #0b0f15; }
+  .dsa-card { margin: 0; border: 1px solid #cbd5e1; border-radius: 4px; overflow: hidden; background: #0b0f15; }
   .dsa-card img { display: block; width: 100%; height: 210px; object-fit: contain; background: #0b0f15; }
   .dsa-empty { height: 210px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 11px; }
   .dsa-card figcaption { padding: 5px 8px; background: #f1f5f9; color: #334155; font-size: 10.5px; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; font-size: 11px; }
   th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #e2e8f0; }
   th { background: #f1f5f9; color: #334155; font-size: 10px; text-transform: uppercase; }
-  .mono { font-family: ui-monospace, monospace; }
+  .mono { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
   .muted { color: #64748b; }
-  .ok { color: #047857; font-weight: 700; font-family: ui-monospace, monospace; }
-  .fail { color: #b91c1c; font-weight: 700; font-family: ui-monospace, monospace; }
+  .ok { color: #047857; font-weight: 700; font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+  .fail { color: #b91c1c; font-weight: 700; font-family: 'IBM Plex Mono', ui-monospace, monospace; }
   footer { margin-top: 16px; border-top: 1px solid #cbd5e1; padding-top: 8px; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
 </style>
 </head>
@@ -299,12 +303,12 @@ export function exportProcedureReportHtml(
 <div class="wrap">
   <header>
     <div>
-      <h1>NeuroVIST Neuro-Interventional Procedure Note</h1>
-      <div class="sub">Mechanical Thrombectomy Clinical Proficiency &amp; Dosimetry Report</div>
+      <h1>${escapeHtml(brand.productName)} Neuro-Interventional Procedure Note</h1>
+      <div class="sub">Mechanical Thrombectomy Clinical Proficiency &amp; Dosimetry Report · ${escapeHtml(brand.tagline)}</div>
     </div>
     <div class="meta">
       <div>Generated: ${escapeHtml(nowIso)}</div>
-      <div>${escapeHtml(clinicalCase.datasetSource ?? 'NeuroVIST Vascular Twin Suite')}</div>
+      <div>${escapeHtml(clinicalCase.datasetSource ?? `${brand.productName} Vascular Twin Suite`)}</div>
     </div>
   </header>
 
@@ -363,7 +367,7 @@ export function exportProcedureReportHtml(
   </section>
 
   <footer>
-    <span>NeuroVIST · Vascular Twin® + VIST® G7 Research Simulator</span>
+    <span>${escapeHtml(brand.productName)} · ${escapeHtml(brand.companyName)}</span>
     <span>Educational &amp; simulation record — not for diagnostic patient charting</span>
   </footer>
 </div>
@@ -391,7 +395,7 @@ export function exportProcedureReportHtml(
   }
 
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  triggerFileDownload(blob, `NeuroVIST_Report_${clinicalCase.id}.html`);
+  triggerFileDownload(blob, `${brand.exportPrefix}_Report_${clinicalCase.id}.html`);
 }
 
 /**
@@ -402,9 +406,10 @@ export function downloadDicomSrJson(
   metrics: ProcedureMetrics,
   reportData: ProcedureReportData
 ): void {
+  const brand = getBrand();
   const breakdown = computeProficiencyBreakdown(metrics);
   const payload = {
-    schema: 'NeuroVIST.DICOM-SR.v1',
+    schema: `${brand.exportPrefix}.DICOM-SR.v1`,
     generatedAtUtc: new Date().toISOString(),
     examModeUsed: reportData.examModeUsed,
     case: {
@@ -452,5 +457,5 @@ export function downloadDicomSrJson(
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: 'application/json;charset=utf-8',
   });
-  triggerFileDownload(blob, `NeuroVIST_DICOM_SR_${clinicalCase.id}.json`);
+  triggerFileDownload(blob, `${brand.exportPrefix}_DICOM_SR_${clinicalCase.id}.json`);
 }

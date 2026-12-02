@@ -50,11 +50,11 @@ const VESSEL_LEGEND: Array<{ label: string; title: string; color: [number, numbe
   },
 ];
 
-// Overlay colours drawn on the canvas (design tokens as RGB, see src/index.css)
-const RGB_ACCENT = '110, 231, 197';
-const RGB_DANGER = '255, 122, 107';
-const RGB_INFO = '124, 184, 242';
-const RGB_INK = '238, 238, 234';
+// Overlay colours drawn on the canvas (TORQ M1 Vulcanite & Glacier tokens, see src/index.css)
+const RGB_ACCENT = '91, 182, 223';
+const RGB_DANGER = '224, 88, 82';
+const RGB_INFO = '127, 200, 232';
+const RGB_INK = '238, 243, 246';
 
 /** Quiet backing plate so corner read-outs stay legible over bright bone. */
 const HUD_PLATE = 'rounded bg-well/60 px-1.5 py-0.5';

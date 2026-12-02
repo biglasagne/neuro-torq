@@ -1,5 +1,5 @@
 /**
- * NeuroVIST v10 shared UI primitives ("Graphite & Mint").
+ * TORQ M1 shared UI primitives (Wetzlar Vulcanite & Glacier / Wetzlar Red).
  *
  * Every screen composes these so the product reads as one system. Styling lives in
  * src/index.css (`nv-*` classes) and the Tailwind tokens in tailwind.config.js
@@ -7,7 +7,8 @@
  * Do not use raw hex colours in component class names.
  */
 import React, { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
+import { BRANDS, BRAND_ORDER, useBrand, type BrandId } from '../state/brand';
 
 export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ');
@@ -392,7 +393,7 @@ export function Dialog({
 
   return (
     <div
-      className={cx('fixed inset-0 flex items-center justify-center bg-black/65 p-4 nv-fade', zClass)}
+      className={cx('nv-scrim fixed inset-0 flex items-center justify-center p-4 nv-fade', zClass)}
       onClick={onClose}
     >
       <div
@@ -428,24 +429,103 @@ export function Dialog({
 /* Brand                                                                       */
 /* -------------------------------------------------------------------------- */
 
-export function Wordmark({ className }: { className?: string }) {
+/** TORQ Wetzlar Octagonal Circle-of-Willis + Precision Center Calibration Dot. */
+export function BrandMark({
+  size = 24,
+  dotColor,
+}: {
+  size?: number;
+  dotColor?: string;
+}) {
   return (
-    <span className={cx('inline-flex items-center gap-2 select-none', className)}>
-      <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="9" className="fill-surface-2" />
-        <path
-          d="M7 22c4-1 6.5-6 8.5-12 1 5 3.5 9 6.5 9 2 0 3-2 4-5"
-          fill="none"
-          className="stroke-accent"
-          strokeWidth="2.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx="15.5" cy="10" r="2.4" className="fill-danger" />
-      </svg>
-      <span className="text-[15px] font-semibold tracking-tight text-ink-1">
-        Neuro<span className="text-accent">VIST</span>
+    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden="true" className="shrink-0">
+      <polygon
+        points="17,8 31,8 40,17 40,31 31,40 17,40 8,31 8,17"
+        className="stroke-ink-1"
+        strokeWidth="2.8"
+        strokeLinejoin="miter"
+      />
+      <line x1="24" y1="3" x2="24" y2="8" className="stroke-ink-1" strokeWidth="2.6" />
+      <line x1="24" y1="40" x2="24" y2="45" className="stroke-ink-1" strokeWidth="2.6" />
+      <circle cx="24" cy="24" r="4.8" fill={dotColor ?? 'rgb(var(--c-accent))'} />
+    </svg>
+  );
+}
+
+export function Wordmark({ className, showTagline = false }: { className?: string; showTagline?: boolean }) {
+  const [brand] = useBrand();
+
+  return (
+    <span className={cx('inline-flex items-center gap-2.5 select-none', className)}>
+      <BrandMark size={24} dotColor={brand.dotHex} />
+      <span className="inline-flex items-center gap-2">
+        <span className="text-[17px] font-medium tracking-[0.26em] text-ink-1">{brand.wordmark}</span>
+        <span className="rounded-control border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tracking-[0.08em] text-ink-2">
+          {brand.modelBadge}
+        </span>
       </span>
+      {showTagline ? (
+        <span className="hidden border-l border-line pl-2.5 text-12 text-ink-3 lg:inline">
+          {brand.tagline}
+        </span>
+      ) : null}
     </span>
+  );
+}
+
+/** Two-option TORQ M1 theme selector used inside More → Settings and Case Studio Settings menu. */
+export function BrandPickerList({
+  onSelect,
+  inMenu = false,
+}: {
+  onSelect?: (id: BrandId) => void;
+  inMenu?: boolean;
+} = {}) {
+  const [brand, setBrand] = useBrand();
+  return (
+    <div
+      className="space-y-1.5"
+      role={inMenu ? undefined : 'radiogroup'}
+      aria-label={inMenu ? undefined : 'TORQ M1 theme'}
+    >
+      {BRAND_ORDER.map((id) => {
+        const def = BRANDS[id];
+        const active = id === brand.id;
+        return (
+          <button
+            key={id}
+            type="button"
+            role={inMenu ? 'menuitemradio' : 'radio'}
+            aria-checked={active}
+            title={def.menuName}
+            onClick={() => {
+              setBrand(id);
+              onSelect?.(id);
+            }}
+            className={cx(
+              'flex w-full cursor-pointer items-center gap-2.5 rounded-control border-0 px-2.5 py-2 text-left transition-colors',
+              active
+                ? 'bg-surface-3 text-ink-1 ring-[1.5px] ring-inset ring-accent/90'
+                : 'bg-surface-2 text-ink-2 hover:bg-surface-3 hover:text-ink-1'
+            )}
+          >
+            <span className="flex shrink-0 items-center gap-0.5" aria-hidden="true">
+              {def.swatches.map((hex, i) => (
+                <span
+                  key={i}
+                  className="h-4 w-2.5 border border-black/25 first:rounded-l-[2px] last:rounded-r-[2px]"
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-12 font-medium text-ink-1">{def.shortLabel}</span>
+              <span className="block truncate text-11 text-ink-3">{def.menuHint}</span>
+            </span>
+            {active ? <Check className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" /> : null}
+          </button>
+        );
+      })}
+    </div>
   );
 }

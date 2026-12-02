@@ -809,11 +809,16 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
                     <path
                       d="M 50 54 L 50 28 Q 50 15 63 15"
                       fill="none"
-                      stroke={wireActive ? DEVICE_META.microwire.color : '#8c8c85'}
+                      stroke={wireActive ? DEVICE_META.microwire.color : 'rgb(var(--c-ink-3))'}
                       strokeWidth="7"
                       strokeLinecap="round"
                     />
-                    <circle cx="63" cy="15" r="5.5" fill={wireActive ? '#eeeeea' : '#a8a8a1'} />
+                    <circle
+                      cx="63"
+                      cy="15"
+                      r="5.5"
+                      fill={wireActive ? 'rgb(var(--c-ink-1))' : 'rgb(var(--c-ink-2))'}
+                    />
                   </>
                 )}
               </g>

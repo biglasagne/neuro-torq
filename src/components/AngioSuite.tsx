@@ -58,6 +58,7 @@ import {
 import type { DiyRigPacket } from '../engine/webSerialRig';
 import { PROCEDURE_PHASES, caseDisplayName, formatClock } from '../data/glossary';
 import { usePrefs } from '../state/prefs';
+import { useBrand } from '../state/brand';
 import { CoachBar } from './CoachBar';
 import { DynaCtModal } from './DynaCtModal';
 import { FluoroscopyViewport } from './FluoroscopyViewport';
@@ -72,7 +73,7 @@ import type {
   SystemInfo,
   UsbRigInfo,
 } from './procedureTypes';
-import { Button, Chip, IconButton, cx } from './ui';
+import { BrandMark, Button, Chip, IconButton, cx } from './ui';
 
 export interface AngioSuiteProps {
   clinicalCase: ClinicalCase;
@@ -143,6 +144,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
   onDsaKeyframeCaptured,
 }) => {
   const [prefs, updatePrefs] = usePrefs();
+  const [brand] = useBrand();
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
   const [moreTab, setMoreTab] = useState<MoreTab>('view');
   const [dynaCtOpen, setDynaCtOpen] = useState<boolean>(false);
@@ -1302,7 +1304,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
       {/* ------------------------------------------------------------------ */}
       <header
         ref={topBarRef}
-        className="flex h-[52px] shrink-0 select-none items-center gap-4 px-3"
+        className="flex h-[52px] shrink-0 select-none items-center gap-4 border-b border-line/70 px-3"
         // Buttons here never keep keyboard focus after a click: Space and Enter belong to the simulator.
         onMouseDown={(e) => e.preventDefault()}
       >
@@ -1312,12 +1314,18 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
             className="!px-2.5"
             icon={<ArrowLeft className="h-4 w-4" aria-hidden="true" />}
             onClick={onExitToCases}
-            title="Back to the list of cases"
+            title={`Back to ${brand.modules.cases}`}
           >
             Cases
           </Button>
+          <span className="inline-flex items-center gap-1.5 border-l border-line pl-2.5" title={brand.productName}>
+            <BrandMark size={18} dotColor={brand.dotHex} />
+            <span className="hidden font-mono text-11 font-medium tracking-[0.16em] text-ink-3 xl:inline">
+              {brand.productName}
+            </span>
+          </span>
           <span
-            className="ml-1 max-w-[280px] truncate text-14 font-medium text-ink-1"
+            className="ml-1 max-w-[260px] truncate text-14 font-medium text-ink-1"
             title={clinicalCase.occlusionLabel}
           >
             {caseDisplayName(clinicalCase.occlusionLabel)}
@@ -1772,9 +1780,9 @@ function FlowChartCard({ summary, onHide }: { summary: IflowAnalysisSummary; onH
   const delay = summary.cctSec;
   const delayed = delay > 4.5;
   const axisText = {
-    fill: '#8c8c85',
+    fill: 'rgb(var(--c-ink-3))',
     fontSize: 11,
-    fontFamily: "'Geist Variable', system-ui, sans-serif",
+    fontFamily: 'var(--font-sans)',
   } as const;
   const curves = [
     { roi: summary.roi1, color: ROI_COLOR.roi1, name: 'Point 1' },
@@ -1799,9 +1807,9 @@ function FlowChartCard({ summary, onHide }: { summary: IflowAnalysisSummary; onH
       </div>
 
       <svg viewBox={`0 0 ${W} ${H}`} className="mt-2 block w-full" role="img" aria-label="Contrast over time at the two points">
-        <line x1={padL} y1={padT + plotH * 0.5} x2={padL + plotW} y2={padT + plotH * 0.5} stroke="#2e2e2b" strokeDasharray="2 3" strokeWidth="1" />
-        <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="#3e3e3a" strokeWidth="1" />
-        <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="#3e3e3a" strokeWidth="1" />
+        <line x1={padL} y1={padT + plotH * 0.5} x2={padL + plotW} y2={padT + plotH * 0.5} stroke="rgb(var(--c-line))" strokeDasharray="2 3" strokeWidth="1" />
+        <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="rgb(var(--c-line-strong))" strokeWidth="1" />
+        <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="rgb(var(--c-line-strong))" strokeWidth="1" />
         <text x={padL - 5} y={padT + 9} textAnchor="end" {...axisText}>
           1
         </text>

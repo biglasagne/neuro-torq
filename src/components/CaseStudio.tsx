@@ -30,6 +30,7 @@ import {
   plainStrategy,
 } from '../data/glossary';
 import { usePrefs } from '../state/prefs';
+import { useBrand } from '../state/brand';
 import { MPRViewer } from './MPRViewer';
 import { VascularTwin3D } from './VascularTwin3D';
 import {
@@ -330,6 +331,7 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
   onOpenHelp,
 }) => {
   const [prefs, updatePrefs] = usePrefs();
+  const [brand] = useBrand();
 
   // Working graph & clot configuration (resets when the case changes)
   const [workingGraph, setWorkingGraph] = useState<VascularGraph>(activeCase.graph);
@@ -640,8 +642,8 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
         }}
       >
         <div className="shrink-0 px-4 pb-3 pt-1">
-          <h1 className="m-0 text-20 font-semibold text-ink-1">Cases</h1>
-          <p className="m-0 mt-0.5 text-13 text-ink-2">Pick a patient to treat.</p>
+          <h1 className="m-0 text-20 font-semibold text-ink-1">{brand.modules.cases}</h1>
+          <p className="m-0 mt-0.5 text-13 text-ink-2">{brand.voiceLine}</p>
         </div>
 
         <div ref={caseListRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-3">
@@ -803,9 +805,12 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
         {/* First run only. Drawn above the header (order-first) but placed after it in the document,
             so the Start case button is the first thing called "Start case" for keyboards and tools. */}
         {!prefs.welcomed ? (
-          <div className="nv-rise order-first flex shrink-0 items-center gap-2 rounded-panel bg-accent/10 py-2.5 pl-4 pr-2">
+          <div className="nv-rise order-first flex shrink-0 items-center gap-2 rounded-panel border border-accent/25 bg-accent/10 py-2.5 pl-4 pr-2">
             <div className="min-w-0 flex-1">
-              <div className="text-14 font-semibold text-ink-1">Welcome to NeuroVIST</div>
+              <div className="text-14 font-semibold text-ink-1">
+                Welcome to {brand.productName}
+                <span className="ml-2 text-12 font-normal text-ink-2">· {brand.tagline}</span>
+              </div>
               <p className="m-0 text-13 text-ink-2">
                 You will remove a blood clot from a brain artery. Press{' '}
                 <span className="font-medium text-ink-1">Start case</span> and follow the guidance bar: it
@@ -846,7 +851,9 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
                 Clot edited
               </Chip>
             ) : null}
-            {launchMode === 'exam' ? <Chip tone="warn">Exam: no hints, you are scored</Chip> : null}
+            {launchMode === 'exam' ? (
+              <Chip tone="warn">{brand.modules.exam}: no hints, you are scored</Chip>
+            ) : null}
           </span>
         </div>
 

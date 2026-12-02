@@ -1,64 +1,93 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NeuroVIST — Clinical User Manual &amp; Workflow Guide</title>
+    <meta name="theme-color" content="#121316" />
+    <title>TORQ M1 — Clinical User Manual &amp; Operator Guide · Torq Instruments</title>
     <meta
       name="description"
-      content="Complete illustrated user manual for NeuroVIST: real patient CTA/MRA thrombectomy simulation, WebGL2 polychromatic DSA, angle-tracking 3D Roadmap, Solumbra Push-and-Fluff, Cyclic 2 Hz aspiration, 3D micro-CFD, syngo iFlow, and Blind Exam Mode."
+      content="Complete illustrated operator manual for TORQ M1 by Torq Instruments: real TopCoW CTA/MRA thrombectomy simulation, WebGL2 polychromatic DSA, angle-tracking 3D Roadmap, Solumbra Firm Grip, ADAPT Pulsed 2 Hz & 3D micro-CFD, Table-Side DynaCT, Colour Flow Map (iFlow), Torq Exam, and Torq Bench USB-C rig."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
     />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1220'/%3E%3Cpath d='M6 22c4-1 7-6 9-12 1 5 4 9 7 9 2 0 3-2 4-5' fill='none' stroke='%2338bdf8' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='15' cy='10' r='2.4' fill='%23ef4444'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23121316'/%3E%3Cpolygon points='11.5,5 20.5,5 27,11.5 27,20.5 20.5,27 11.5,27 5,20.5 5,11.5' fill='none' stroke='%23eef3f6' stroke-width='2'/%3E%3Cline x1='16' y1='2' x2='16' y2='5' stroke='%23eef3f6' stroke-width='1.8'/%3E%3Cline x1='16' y1='27' x2='16' y2='30' stroke='%23eef3f6' stroke-width='1.8'/%3E%3Ccircle cx='16' cy='16' r='3.2' fill='%235bb6df'/%3E%3C/svg%3E"
     />
     <style>
-      :root {
-        --bg: #f7f9fc;
-        --bg-elev: #ffffff;
-        --bg-soft: #eef3f9;
-        --bg-code: #e8eff7;
-        --border: #d7e1ec;
-        --border-strong: #bccadd;
-        --text: #0f172a;
-        --text-muted: #475569;
-        --text-soft: #64748b;
-        --accent: #0f62fe;
-        --accent-soft: #e6f0ff;
-        --accent-text: #0b49c4;
-        --ok: #0d7a53;
-        --ok-soft: #e6f7f0;
-        --warn: #a15c07;
-        --warn-soft: #fef6e4;
-        --danger: #b42318;
-        --danger-soft: #feeceb;
-        --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 20px rgba(15, 23, 42, 0.04);
-        --sidebar-w: 280px;
-        --header-h: 60px;
-        --radius: 10px;
+      /* ======================================================================
+         TORQ M1 — Wetzlar Vulcanite & Glacier Design System
+         Default: dark (Vulcanite #0e0f12 / #121316 + Glacier Blue #5bb6df)
+         Toggle:  light (Silver-Chrome #e6e7e9 / #f5f6f7 + Glacier #248abc)
+         ====================================================================== */
+      :root,
+      html[data-theme='dark'] {
+        --bg: #0e0f12;
+        --bg-elev: #121316;
+        --bg-soft: #1b1d22;
+        --bg-hover: #25282f;
+        --bg-code: #1b1d22;
+        --border: #2e323a;
+        --border-strong: #474d59;
+        --text: #eef3f6;
+        --text-muted: #b9c1ca;
+        --text-soft: #88909c;
+        --accent: #5bb6df;
+        --accent-hover: #7fc8e8;
+        --accent-soft: rgba(91, 182, 223, 0.13);
+        --accent-border: rgba(91, 182, 223, 0.36);
+        --accent-text: #7fc8e8;
+        --on-accent: #081722;
+        --dot: #5bb6df;
+        --ok: #5bb6df;
+        --ok-soft: rgba(91, 182, 223, 0.1);
+        --warn: #ebae3e;
+        --warn-soft: rgba(235, 174, 62, 0.11);
+        --danger: #e05852;
+        --danger-soft: rgba(224, 88, 82, 0.12);
+        --shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+        --sidebar-w: 284px;
+        --header-h: 56px;
+        --radius-ctrl: 3px;
+        --radius-panel: 4px;
+        --radius-chip: 2px;
+        --font-sans: 'Barlow', 'DIN Alternate', 'Bahnschrift', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        color-scheme: dark;
       }
 
-      html[data-theme='dark'] {
-        --bg: #0a0e14;
-        --bg-elev: #111722;
-        --bg-soft: #161e2c;
-        --bg-code: #1b2536;
-        --border: #243043;
-        --border-strong: #32425a;
-        --text: #e6edf6;
-        --text-muted: #a6b5c9;
-        --text-soft: #7b8da6;
-        --accent: #4c9aff;
-        --accent-soft: rgba(76, 154, 255, 0.14);
-        --accent-text: #84bbff;
-        --ok: #38c996;
-        --ok-soft: rgba(56, 201, 150, 0.13);
-        --warn: #f0b44c;
-        --warn-soft: rgba(240, 180, 76, 0.14);
-        --danger: #f57c7c;
-        --danger-soft: rgba(245, 124, 124, 0.14);
-        --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      html[data-theme='light'] {
+        --bg: #e6e7e9;
+        --bg-elev: #f5f6f7;
+        --bg-soft: #eaeef2;
+        --bg-hover: #d9dde3;
+        --bg-code: #e3e7ec;
+        --border: #c9ccd1;
+        --border-strong: #9ea4ad;
+        --text: #121316;
+        --text-muted: #484e58;
+        --text-soft: #666e7a;
+        --accent: #248abc;
+        --accent-hover: #1b77a6;
+        --accent-soft: rgba(36, 138, 188, 0.12);
+        --accent-border: rgba(36, 138, 188, 0.36);
+        --accent-text: #196d98;
+        --on-accent: #f5f8fa;
+        --dot: #248abc;
+        --ok: #196d98;
+        --ok-soft: rgba(36, 138, 188, 0.1);
+        --warn: #a6650a;
+        --warn-soft: rgba(180, 112, 14, 0.11);
+        --danger: #c81e1e;
+        --danger-soft: rgba(200, 30, 30, 0.1);
+        --shadow: 0 1px 6px rgba(18, 19, 22, 0.08);
+        color-scheme: light;
       }
 
       * {
@@ -67,17 +96,20 @@
 
       html {
         scroll-behavior: smooth;
-        scroll-padding-top: calc(var(--header-h) + 24px);
+        scroll-padding-top: calc(var(--header-h) + 22px);
       }
 
       body {
         margin: 0;
         background: var(--bg);
         color: var(--text);
-        font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        font-family: var(--font-sans);
         font-size: 15.5px;
-        line-height: 1.65;
+        line-height: 1.62;
+        font-variant-numeric: tabular-nums;
         -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        transition: background-color 0.14s ease, color 0.14s ease;
       }
 
       a {
@@ -86,9 +118,17 @@
       }
       a:hover {
         text-decoration: underline;
+        text-underline-offset: 3px;
       }
 
-      /* Top Header */
+      button:focus-visible,
+      a:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      /* Top Header Bar */
       .topbar {
         position: sticky;
         top: 0;
@@ -99,38 +139,52 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 0 20px;
+        padding: 0 18px;
         gap: 14px;
       }
 
       .brand {
-        display: flex;
+        display: inline-flex;
         align-items: center;
         gap: 10px;
-        font-weight: 700;
-        font-size: 16px;
         color: var(--text);
         text-decoration: none !important;
       }
       .brand-mark {
-        width: 30px;
-        height: 30px;
-        border-radius: 8px;
-        background: #0b1220;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        border: 1px solid #24354f;
+        color: var(--text);
         flex-shrink: 0;
       }
-      .brand-pill {
+      .brand-wordmark {
+        font-size: 16px;
+        font-weight: 500;
+        letter-spacing: 0.26em;
+        line-height: 1;
+        color: var(--text);
+      }
+      .brand-model {
+        font-family: var(--font-mono);
         font-size: 11px;
-        font-weight: 600;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: var(--accent-soft);
-        color: var(--accent-text);
-        letter-spacing: 0.02em;
+        font-weight: 500;
+        letter-spacing: 0.08em;
+        line-height: 1;
+        padding: 3px 6px;
+        border-radius: var(--radius-chip);
+        border: 1px solid var(--border);
+        background: var(--bg-soft);
+        color: var(--text-muted);
+      }
+      .brand-sub {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 500;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--text-soft);
+        border-left: 1px solid var(--border);
+        padding-left: 10px;
       }
 
       .topbar-actions {
@@ -143,32 +197,33 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        height: 34px;
-        padding: 0 13px;
-        border-radius: 8px;
+        height: 32px;
+        padding: 0 12px;
+        border-radius: var(--radius-ctrl);
         border: 1px solid var(--border);
-        background: var(--bg-elev);
+        background: var(--bg-soft);
         color: var(--text);
+        font-family: var(--font-sans);
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 500;
         cursor: pointer;
         text-decoration: none !important;
         white-space: nowrap;
-        transition: background 0.14s, border-color 0.14s, transform 0.1s;
+        transition: background-color 0.12s ease, border-color 0.12s ease;
       }
       .btn:hover {
-        background: var(--bg-soft);
+        background: var(--bg-hover);
         border-color: var(--border-strong);
       }
       .btn-primary {
         background: var(--accent);
         border-color: var(--accent);
-        color: #ffffff !important;
+        color: var(--on-accent) !important;
+        font-weight: 600;
       }
       .btn-primary:hover {
-        filter: brightness(1.07);
-        background: var(--accent);
-        border-color: var(--accent);
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
       }
 
       .menu-toggle {
@@ -179,7 +234,7 @@
       .layout {
         display: grid;
         grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-        max-width: 1400px;
+        max-width: 1420px;
         margin: 0 auto;
         min-height: calc(100vh - var(--header-h));
       }
@@ -190,33 +245,37 @@
         top: var(--header-h);
         height: calc(100vh - var(--header-h));
         overflow-y: auto;
-        padding: 20px 16px 32px;
+        padding: 18px 14px 32px;
         border-right: 1px solid var(--border);
-        background: var(--bg);
+        background: var(--bg-elev);
       }
 
       .search-box {
         position: relative;
-        margin-bottom: 16px;
+        margin-bottom: 18px;
       }
       .search-input {
         width: 100%;
-        height: 36px;
-        padding: 0 32px 0 11px;
-        border-radius: 8px;
+        height: 34px;
+        padding: 0 30px 0 10px;
+        border-radius: var(--radius-ctrl);
         border: 1px solid var(--border);
-        background: var(--bg-elev);
+        background: var(--bg-soft);
         color: var(--text);
+        font-family: var(--font-sans);
         font-size: 13px;
         outline: none;
       }
+      .search-input::placeholder {
+        color: var(--text-soft);
+      }
       .search-input:focus {
         border-color: var(--accent);
-        box-shadow: 0 0 0 3px var(--accent-soft);
+        box-shadow: 0 0 0 2px var(--accent-soft);
       }
       .search-clear {
         position: absolute;
-        right: 6px;
+        right: 5px;
         top: 50%;
         transform: translateY(-50%);
         border: none;
@@ -235,23 +294,25 @@
         margin-bottom: 18px;
       }
       .nav-group-label {
-        font-size: 11px;
-        font-weight: 700;
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.1em;
         color: var(--text-soft);
-        padding: 0 10px 6px;
+        padding: 0 8px 6px;
       }
       .nav-link {
         display: block;
-        padding: 6px 10px;
-        border-radius: 7px;
+        padding: 5px 8px;
+        border-radius: var(--radius-ctrl);
+        border-left: 2px solid transparent;
         font-size: 13.5px;
         font-weight: 500;
         color: var(--text-muted);
         text-decoration: none !important;
         margin-bottom: 2px;
-        transition: background 0.12s, color 0.12s;
+        transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
       }
       .nav-link:hover {
         background: var(--bg-soft);
@@ -259,7 +320,8 @@
       }
       .nav-link.active {
         background: var(--accent-soft);
-        color: var(--accent-text);
+        border-left-color: var(--accent);
+        color: var(--text);
         font-weight: 600;
       }
       .nav-link.hidden {
@@ -268,7 +330,7 @@
 
       /* Main Content */
       .content {
-        padding: 36px 48px 96px;
+        padding: 34px 48px 92px;
         max-width: 980px;
         width: 100%;
       }
@@ -276,57 +338,76 @@
       .hero {
         background: var(--bg-elev);
         border: 1px solid var(--border);
-        border-radius: 14px;
+        border-top: 2px solid var(--accent);
+        border-radius: var(--radius-panel);
         padding: 28px 30px;
         box-shadow: var(--shadow);
-        margin-bottom: 36px;
+        margin-bottom: 38px;
       }
       .hero-eyebrow {
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        font-size: 12px;
-        font-weight: 700;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.12em;
         color: var(--accent-text);
         margin-bottom: 10px;
       }
+      .hero-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--accent);
+        display: inline-block;
+      }
       .hero h1 {
-        margin: 0 0 12px;
-        font-size: 31px;
-        line-height: 1.2;
-        letter-spacing: -0.02em;
+        margin: 0 0 8px;
+        font-size: 32px;
+        font-weight: 600;
+        line-height: 1.18;
+        letter-spacing: 0.01em;
+      }
+      .hero-tagline {
+        margin: 0 0 14px;
+        font-family: var(--font-mono);
+        font-size: 13px;
+        letter-spacing: 0.04em;
+        color: var(--text-soft);
       }
       .hero p {
         margin: 0 0 18px;
         color: var(--text-muted);
-        font-size: 16px;
+        font-size: 15.5px;
       }
       .hero-cta-row {
         display: flex;
         flex-wrap: wrap;
-        gap: 10px;
+        gap: 8px;
         margin-bottom: 18px;
       }
       .pill-row {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 6px;
       }
       .chip {
-        font-size: 12px;
-        font-weight: 600;
-        padding: 4px 10px;
-        border-radius: 999px;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 500;
+        padding: 3px 8px;
+        border-radius: var(--radius-chip);
         background: var(--bg-soft);
         border: 1px solid var(--border);
         color: var(--text-muted);
+        letter-spacing: 0.02em;
       }
 
       /* Sections */
       section.doc-section {
-        margin-bottom: 52px;
+        margin-bottom: 50px;
         padding-bottom: 36px;
         border-bottom: 1px solid var(--border);
       }
@@ -336,9 +417,10 @@
 
       h2 {
         margin: 0 0 12px;
-        font-size: 24px;
-        line-height: 1.28;
-        letter-spacing: -0.015em;
+        font-size: 23px;
+        font-weight: 600;
+        line-height: 1.25;
+        letter-spacing: 0.01em;
         display: flex;
         align-items: center;
         gap: 10px;
@@ -347,20 +429,25 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
-        background: var(--accent-soft);
+        min-width: 30px;
+        height: 26px;
+        padding: 0 6px;
+        border-radius: var(--radius-ctrl);
+        background: var(--bg-soft);
+        border: 1px solid var(--accent-border);
         color: var(--accent-text);
-        font-size: 13px;
-        font-weight: 700;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 600;
         flex-shrink: 0;
       }
 
       h3 {
         margin: 24px 0 8px;
-        font-size: 17.5px;
-        line-height: 1.35;
+        font-size: 17px;
+        font-weight: 600;
+        line-height: 1.32;
+        letter-spacing: 0.01em;
       }
 
       p {
@@ -370,49 +457,55 @@
       ul,
       ol {
         margin: 0 0 16px;
-        padding-left: 22px;
+        padding-left: 20px;
       }
       li {
         margin-bottom: 7px;
       }
 
-      /* Keycaps & Code */
+      /* Keycaps & Inline Code */
       kbd {
-        display: inline-block;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 21px;
         padding: 1px 6px;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 12px;
-        font-weight: 700;
-        line-height: 1.5;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 1.45;
         color: var(--text);
-        background: var(--bg-code);
+        background: var(--bg-hover);
         border: 1px solid var(--border-strong);
-        border-bottom-width: 2px;
-        border-radius: 5px;
+        border-radius: var(--radius-chip);
         vertical-align: baseline;
       }
       code {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 0.88em;
-        padding: 2px 5px;
-        border-radius: 5px;
+        font-family: var(--font-mono);
+        font-size: 0.87em;
+        padding: 1px 5px;
+        border-radius: var(--radius-chip);
+        border: 1px solid var(--border);
         background: var(--bg-code);
         color: var(--text);
       }
 
       /* Callouts */
       .callout {
-        border-radius: var(--radius);
+        border-radius: var(--radius-panel);
         padding: 14px 16px;
         margin: 18px 0;
         border: 1px solid var(--border);
-        border-left: 4px solid var(--accent);
+        border-left: 3px solid var(--accent);
         background: var(--bg-elev);
       }
       .callout-title {
-        font-weight: 700;
-        font-size: 13.5px;
-        margin-bottom: 4px;
+        font-family: var(--font-mono);
+        font-weight: 600;
+        font-size: 11.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        margin-bottom: 5px;
         color: var(--accent-text);
       }
       .callout.ok {
@@ -436,33 +529,57 @@
       /* Cards & Grids */
       .card-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-        gap: 14px;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
         margin: 18px 0;
+      }
+      .card-grid-2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      @media (max-width: 680px) {
+        .card-grid-2 {
+          grid-template-columns: 1fr;
+        }
       }
       .card {
         background: var(--bg-elev);
         border: 1px solid var(--border);
-        border-radius: var(--radius);
-        padding: 16px;
-        box-shadow: var(--shadow);
+        border-radius: var(--radius-panel);
+        padding: 15px 16px;
       }
       .card-kicker {
-        font-size: 11px;
-        font-weight: 700;
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.1em;
         color: var(--accent-text);
         margin-bottom: 4px;
       }
       .card h4 {
         margin: 0 0 6px;
         font-size: 15px;
+        font-weight: 600;
       }
       .card p {
         margin: 0;
         font-size: 13.5px;
         color: var(--text-muted);
+      }
+
+      /* Theme Swatch Cards */
+      .swatch-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        margin-bottom: 8px;
+      }
+      .swatch {
+        width: 18px;
+        height: 12px;
+        border-radius: 2px;
+        border: 1px solid var(--border-strong);
+        display: inline-block;
       }
 
       /* Step List */
@@ -475,30 +592,32 @@
       }
       .step-item {
         display: grid;
-        grid-template-columns: 32px minmax(0, 1fr);
+        grid-template-columns: 30px minmax(0, 1fr);
         gap: 12px;
         align-items: start;
         background: var(--bg-elev);
         border: 1px solid var(--border);
-        border-radius: var(--radius);
+        border-radius: var(--radius-panel);
         padding: 13px 15px;
       }
       .step-badge {
-        width: 28px;
-        height: 28px;
-        border-radius: 50%;
+        width: 26px;
+        height: 26px;
+        border-radius: var(--radius-ctrl);
         background: var(--accent);
-        color: #ffffff;
-        font-size: 13px;
-        font-weight: 700;
+        color: var(--on-accent);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 600;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        margin-top: 1px;
+        margin-top: 2px;
       }
       .step-item > div > strong {
         display: block;
         margin-bottom: 2px;
+        font-weight: 600;
       }
       .step-item p {
         margin: 0;
@@ -511,7 +630,7 @@
         margin: 22px 0;
         background: var(--bg-elev);
         border: 1px solid var(--border);
-        border-radius: 12px;
+        border-radius: var(--radius-panel);
         overflow: hidden;
         box-shadow: var(--shadow);
       }
@@ -520,14 +639,14 @@
         width: 100%;
         height: auto;
         cursor: zoom-in;
-        background: #090c10;
-        transition: opacity 0.15s;
+        background: #08090b;
+        transition: opacity 0.14s ease;
       }
       figure.shot img:hover {
         opacity: 0.96;
       }
       figure.shot figcaption {
-        padding: 11px 16px;
+        padding: 10px 14px;
         border-top: 1px solid var(--border);
         font-size: 13px;
         color: var(--text-muted);
@@ -538,9 +657,13 @@
       }
       figure.shot figcaption strong {
         color: var(--text);
+        font-weight: 600;
       }
       .zoom-hint {
-        font-size: 11.5px;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
         color: var(--text-soft);
         white-space: nowrap;
         flex-shrink: 0;
@@ -551,7 +674,7 @@
         overflow-x: auto;
         margin: 18px 0;
         border: 1px solid var(--border);
-        border-radius: var(--radius);
+        border-radius: var(--radius-panel);
         background: var(--bg-elev);
       }
       table {
@@ -568,11 +691,12 @@
       }
       th {
         background: var(--bg-soft);
-        font-size: 12px;
-        font-weight: 700;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: var(--text-muted);
+        letter-spacing: 0.08em;
+        color: var(--text-soft);
       }
       tr:last-child td {
         border-bottom: none;
@@ -583,7 +707,7 @@
         position: fixed;
         inset: 0;
         z-index: 100;
-        background: rgba(5, 8, 14, 0.92);
+        background: rgba(8, 9, 12, 0.94);
         display: none;
         flex-direction: column;
         align-items: center;
@@ -596,40 +720,43 @@
       .lightbox img {
         max-width: 96vw;
         max-height: 84vh;
-        border-radius: 10px;
-        border: 1px solid #334155;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+        border-radius: var(--radius-panel);
+        border: 1px solid #2e323a;
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
       }
       .lightbox-caption {
         margin-top: 12px;
-        color: #e2e8f0;
-        font-size: 14px;
+        color: #eef3f6;
+        font-size: 13.5px;
         text-align: center;
-        max-width: 900px;
+        max-width: 920px;
       }
       .lightbox-close {
         position: fixed;
-        top: 18px;
-        right: 22px;
-        background: rgba(255, 255, 255, 0.12);
-        color: #ffffff;
-        border: 1px solid rgba(255, 255, 255, 0.25);
-        border-radius: 8px;
+        top: 16px;
+        right: 20px;
+        background: #1b1d22;
+        color: #eef3f6;
+        border: 1px solid #474d59;
+        border-radius: var(--radius-ctrl);
         padding: 6px 12px;
-        font-size: 13px;
-        font-weight: 600;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 500;
         cursor: pointer;
       }
       .lightbox-close:hover {
-        background: rgba(255, 255, 255, 0.22);
+        background: #25282f;
+        border-color: #5bb6df;
       }
 
       /* Footer */
       footer.doc-footer {
-        margin-top: 48px;
-        padding-top: 22px;
+        margin-top: 44px;
+        padding-top: 20px;
         border-top: 1px solid var(--border);
-        font-size: 13px;
+        font-family: var(--font-mono);
+        font-size: 12px;
         color: var(--text-soft);
         display: flex;
         flex-wrap: wrap;
@@ -642,6 +769,9 @@
         .menu-toggle {
           display: inline-flex;
         }
+        .brand-sub {
+          display: none;
+        }
         .layout {
           grid-template-columns: 1fr;
         }
@@ -649,12 +779,12 @@
           position: fixed;
           left: 0;
           top: var(--header-h);
-          width: 280px;
+          width: 284px;
           max-width: 85vw;
           z-index: 35;
           transform: translateX(-100%);
           transition: transform 0.2s ease;
-          box-shadow: 12px 0 32px rgba(0, 0, 0, 0.25);
+          box-shadow: 12px 0 32px rgba(0, 0, 0, 0.4);
         }
         .sidebar.open {
           transform: translateX(0);
@@ -663,7 +793,7 @@
           padding: 24px 18px 72px;
         }
         .hero h1 {
-          font-size: 24px;
+          font-size: 25px;
         }
       }
 
@@ -693,21 +823,23 @@
         <button type="button" class="btn menu-toggle" id="menuToggle" aria-label="Toggle navigation">
           ☰ Menu
         </button>
-        <a href="#overview" class="brand">
+        <a href="#overview" class="brand" aria-label="TORQ M1 User Manual">
           <span class="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 32 32" fill="none">
-              <path
-                d="M6 22c4-1 7-6 9-12 1 5 4 9 7 9 2 0 3-2 4-5"
-                stroke="#38bdf8"
-                stroke-width="3"
-                stroke-linecap="round"
-                stroke-linejoin="round"
+            <svg width="24" height="24" viewBox="0 0 48 48" fill="none">
+              <polygon
+                points="17,8 31,8 40,17 40,31 31,40 17,40 8,31 8,17"
+                stroke="currentColor"
+                stroke-width="2.8"
+                stroke-linejoin="miter"
               />
-              <circle cx="15" cy="10" r="2.7" fill="#ef4444" />
+              <line x1="24" y1="3" x2="24" y2="8" stroke="currentColor" stroke-width="2.6" />
+              <line x1="24" y1="40" x2="24" y2="45" stroke="currentColor" stroke-width="2.6" />
+              <circle cx="24" cy="24" r="4.8" fill="var(--dot)" />
             </svg>
           </span>
-          <span>NeuroVIST</span>
-          <span class="brand-pill">User Manual · v9</span>
+          <span class="brand-wordmark">TORQ</span>
+          <span class="brand-model">M1</span>
+          <span class="brand-sub">Operator Manual</span>
         </a>
       </div>
 
@@ -721,13 +853,13 @@
         >
           GitHub ↗
         </a>
-        <button type="button" class="btn" id="themeToggle" title="Switch light / dark reading mode">
-          ◐ Theme
+        <button type="button" class="btn" id="themeToggle" title="Switch between Vulcanite dark and Silver-Chrome light reading mode">
+          ◐ Silver-Chrome
         </button>
         <button type="button" class="btn" onclick="window.print()" title="Print or save manual as PDF">
           Print / PDF
         </button>
-        <a href="../" class="btn btn-primary">Launch Simulator →</a>
+        <a href="../" class="btn btn-primary">Launch TORQ M1 →</a>
       </div>
     </header>
 
@@ -738,7 +870,7 @@
             type="search"
             id="navSearch"
             class="search-input"
-            placeholder="Filter topics (e.g. Cyclic, iFlow)..."
+            placeholder="Filter topics (Pulsed, iFlow, Exam)..."
             aria-label="Filter manual sections"
           />
           <button type="button" id="navSearchClear" class="search-clear" aria-label="Clear filter">×</button>
@@ -748,33 +880,33 @@
           <div class="nav-group">
             <div class="nav-group-label">Getting Started</div>
             <a class="nav-link active" href="#overview">Overview &amp; Quick Start</a>
-            <a class="nav-link" href="#case-prep">1. Case Prep &amp; Patient Scans</a>
-            <a class="nav-link" href="#angio-layout">2. Biplane Angio Suite Layout</a>
+            <a class="nav-link" href="#case-prep">01 · Torq Cases &amp; Patient Scans</a>
+            <a class="nav-link" href="#angio-layout">02 · Procedure Screen &amp; 3-Card Dock</a>
           </div>
 
           <div class="nav-group">
-            <div class="nav-group-label">Imaging &amp; C-Arm</div>
-            <a class="nav-link" href="#imaging-dsa">3. Fluoro, Polychromatic DSA &amp; 3D Roadmap</a>
-            <a class="nav-link" href="#carm-tools">4. C-Arm &amp; DSA Tools Drawer</a>
+            <div class="nav-group-label">Imaging &amp; Views</div>
+            <a class="nav-link" href="#imaging-dsa">03 · Fluoro, Polychromatic DSA &amp; 3D Roadmap</a>
+            <a class="nav-link" href="#carm-tools">04 · The More Drawer (View &amp; Imaging)</a>
           </div>
 
           <div class="nav-group">
             <div class="nav-group-label">Thrombectomy &amp; Rescue</div>
-            <a class="nav-link" href="#workflow-solumbra">5. Solumbra Stentriever &amp; Push-and-Fluff</a>
-            <a class="nav-link" href="#workflow-adapt">6. ADAPT, 35° Bevel &amp; Cyclic 2 Hz</a>
-            <a class="nav-link" href="#complications-dynact">7. Complications, 3DRA &amp; Table-Side DynaCT</a>
+            <a class="nav-link" href="#workflow-solumbra">05 · Solumbra Stent Retriever &amp; Firm Grip</a>
+            <a class="nav-link" href="#workflow-adapt">06 · ADAPT, 35° Bevel &amp; Pulsed 2 Hz</a>
+            <a class="nav-link" href="#complications-dynact">07 · Complications, 3D Spin &amp; CT Check</a>
           </div>
 
           <div class="nav-group">
             <div class="nav-group-label">Verification &amp; Assessment</div>
-            <a class="nav-link" href="#cine-iflow">8. Control DSA, Cine Replay &amp; syngo iFlow</a>
-            <a class="nav-link" href="#exam-debrief">9. Blind Exam, Debrief &amp; ALARA Skin Dose</a>
+            <a class="nav-link" href="#cine-iflow">08 · Final Angiogram, Replay &amp; Colour Flow</a>
+            <a class="nav-link" href="#exam-debrief">09 · Torq Exam, Results &amp; Skin Dose</a>
           </div>
 
           <div class="nav-group">
             <div class="nav-group-label">Reference &amp; Hardware</div>
-            <a class="nav-link" href="#controls-hardware">10. Shortcuts &amp; DIY USB Rig</a>
-            <a class="nav-link" href="#safety-tips">11. Clinical Safety &amp; Troubleshooting</a>
+            <a class="nav-link" href="#controls-hardware">10 · Settings, Themes, Shortcuts &amp; Torq Bench</a>
+            <a class="nav-link" href="#safety-tips">11 · Clinical Safety &amp; Troubleshooting</a>
           </div>
         </nav>
       </aside>
@@ -782,157 +914,197 @@
       <main class="content">
         <!-- Hero -->
         <div class="hero" id="overview">
-          <div class="hero-eyebrow">Clinical Training Manual · Mechanical Thrombectomy Simulator</div>
-          <h1>NeuroVIST User Manual</h1>
+          <div class="hero-eyebrow"><span class="hero-dot" aria-hidden="true"></span> Torq Instruments · Neurointerventional Operator Manual</div>
+          <h1>TORQ M1 User Manual</h1>
+          <div class="hero-tagline">Quiet hands. Clear vessels. — Calm is a skill. Practise it.</div>
           <p>
-            NeuroVIST is a browser-based, medical-grade <strong>acute ischemic stroke mechanical thrombectomy simulator</strong>
-            modeled on modern hospital biplane neuro-angiography consoles (Siemens <em>ARTIS icono</em> / Philips <em>Azurion</em>).
-            Practice real patient CTA/MRA cases with GPU polychromatic fluoroscopy, live angle-tracking <strong>3D Roadmap</strong>,
-            deformable vessels, <strong>Solumbra Push-and-Fluff</strong>, <strong>Cyclic 2 Hz ADAPT aspiration</strong>,
-            local <strong>3D clot-face micro-CFD</strong>, and <strong>syngo iFlow</strong> perfusion assessment.
+            <strong>TORQ M1</strong> by <em>Torq Instruments</em> is a precision, browser-based
+            <strong>acute ischemic stroke mechanical thrombectomy simulator</strong> modeled on modern hospital biplane
+            neuro-angiography suites (Siemens <em>ARTIS icono</em> / Philips <em>Azurion</em>). Practise real patient CTA
+            and 3T MRA cases with 3-pass WebGL2 polychromatic fluoroscopy, live angle-tracking <strong>3D Roadmap</strong>,
+            compiled Rust/WASM deformable vessels, <strong>Solumbra Firm Grip (Push-and-Fluff)</strong>,
+            <strong>ADAPT Pulsed 2 Hz aspiration</strong> with local <strong>3D micro-CFD</strong>,
+            table-side <strong>CT check (<em>DynaCT</em>)</strong>, and <strong>Colour flow map (<em>iFlow</em>)</strong>
+            perfusion analysis.
           </p>
           <div class="hero-cta-row">
-            <a href="../" class="btn btn-primary">Open NeuroVIST Simulator →</a>
+            <a href="../" class="btn btn-primary">Open TORQ M1 Simulator →</a>
             <a href="#quick-start" class="btn">60-Second Quick Start</a>
-            <a href="#controls-hardware" class="btn">Keyboard Shortcuts</a>
+            <a href="#controls-hardware" class="btn">Shortcuts &amp; Torq Bench</a>
           </div>
           <div class="pill-row">
-            <span class="chip">Real TopCoW 2024 CTA &amp; 3T MRA</span>
+            <span class="chip">Torq Cases · TopCoW 2024 CTA &amp; 3T MRA</span>
             <span class="chip">WebGL2 Polychromatic DSA</span>
             <span class="chip">Angle-Tracking 3D Roadmap</span>
-            <span class="chip">3DRA &amp; Table-Side DynaCT</span>
-            <span class="chip">Cyclic 2 Hz &amp; 3D Micro-CFD</span>
-            <span class="chip">Vasospasm &amp; SAH Rescue</span>
-            <span class="chip">syngo iFlow &amp; ALARA PSD</span>
+            <span class="chip">3D Spin &amp; Table-Side DynaCT</span>
+            <span class="chip">Pulsed 2 Hz &amp; 3D Micro-CFD</span>
+            <span class="chip">Torq Exam · Blind Assessment</span>
+            <span class="chip">Torq Bench · USB-C Rig</span>
+            <span class="chip">Torq Kiosk · Live Demo</span>
+          </div>
+        </div>
+
+        <!-- Suite Modules -->
+        <div class="card-grid card-grid-2" style="margin-bottom: 36px;">
+          <div class="card">
+            <div class="card-kicker">Module 01</div>
+            <h4>Torq Cases</h4>
+            <p>Pre-op case library with real TopCoW 2024 CTA/MRA scans, plain-language Briefing, 3-plane MPR Scan &amp; clot setup, and drag-and-drop DICOM/NIfTI import.</p>
+          </div>
+          <div class="card">
+            <div class="card-kicker">Module 02</div>
+            <h4>Torq Exam</h4>
+            <p>Fellowship Blind Exam mode: pure biplane X-rays with the 3D view, Guidance bar, checklist, and demo locked off until scored Results.</p>
+          </div>
+          <div class="card">
+            <div class="card-kicker">Module 03</div>
+            <h4>Torq Bench</h4>
+            <p>Built-in Chrome/Edge WebSerial bridge for low-cost USB-C desktop catheter training rigs streaming push/pull, torque, contrast, and foot-pedal inputs.</p>
+          </div>
+          <div class="card">
+            <div class="card-kicker">Module 04</div>
+            <h4>Torq Kiosk</h4>
+            <p>One-click autonomous first-pass <code>mTICI 3</code> clinical demonstration (<strong>Watch demo</strong> / <kbd>P</kbd>) — touch any control to take over seamlessly.</p>
           </div>
         </div>
 
         <!-- Quick Start -->
         <section class="doc-section" id="quick-start">
-          <h2><span class="sec-num">★</span> 60-Second Quick Start</h2>
+          <h2><span class="sec-num">00</span> 60-Second Quick Start</h2>
           <p>
-            New to NeuroVIST? You can watch or perform a complete end-to-end mechanical thrombectomy in under a minute — no
-            installation or hospital PACS required.
+            New to TORQ M1? You can watch or perform a complete end-to-end mechanical thrombectomy in under a minute — zero
+            installation, zero PACS setup.
           </p>
 
           <ol class="steps">
             <li class="step-item">
               <span class="step-badge">1</span>
               <div>
-                <strong>Select a Case &amp; Enter the Angio Suite</strong>
+                <strong>Choose a Case in Torq Cases &amp; Press Start case</strong>
                 <p>
-                  NeuroVIST opens in <strong>Case Prep</strong> with a real patient head CTA (<code>TopCoW CTA #004</code>, Right M1 occlusion)
-                  pre-loaded. Keep <strong>Practice</strong> selected and click <strong>Open in Angio Suite →</strong>.
+                  TORQ M1 opens in <strong>Torq Cases</strong> with a real patient head CTA (<code>TopCoW CTA #004</code>,
+                  Right M1 occlusion) pre-loaded on the <strong>Briefing</strong> tab. Keep <strong>Guided</strong> selected
+                  and click <strong>Start case</strong> — or click <strong>Watch demo</strong> to launch <em>Torq Kiosk</em>
+                  autonomous playback immediately.
                 </p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">2</span>
               <div>
-                <strong>Follow the Live Guidance Strip (or Watch Auto Demo)</strong>
+                <strong>Follow the Guidance Bar (Step 1 of 8 → Step 8 of 8)</strong>
                 <p>
-                  The calm single-line <strong>Guidance Strip</strong> at the top tells you the exact clinical step
-                  (<code>Step 1/8 → Step 8/8</code>). Click <strong>Auto Demo</strong> (<kbd>P</kbd>) anytime to watch a full first-pass
-                  <code>mTICI 3</code> Solumbra procedure live — press any movement key to take over seamlessly at any moment.
+                  The single calm <strong>Guidance bar</strong> beneath the monitors shows the exact next clinical step,
+                  one-click primary action buttons, and pulsing highlights on the dock below. Press <kbd>P</kbd> anytime to
+                  start or stop the live demo; press any movement key to take manual control.
                 </p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">3</span>
               <div>
-                <strong>Master Just Five Core Keys</strong>
+                <strong>Master Five Core Controls</strong>
                 <p>
-                  Select devices with <kbd>1</kbd>–<kbd>5</kbd>, advance/retract with <kbd>W</kbd>/<kbd>S</kbd>, steer torque or 35° bevel with
-                  <kbd>A</kbd>/<kbd>D</kbd>, shoot DSA with <kbd>X</kbd>, and lock a live <strong>3D Roadmap</strong> with <kbd>R</kbd>.
+                  Pick a device with <kbd>1</kbd>–<kbd>5</kbd>, advance/retract with <kbd>W</kbd>/<kbd>S</kbd> (hold
+                  <kbd>Shift</kbd> for fine control), steer the wire tip or 35° bevel with <kbd>A</kbd>/<kbd>D</kbd>, run an
+                  <strong>Angiogram</strong> with <kbd>X</kbd>, and lock a live <strong>Roadmap</strong> with <kbd>R</kbd>.
                 </p>
               </div>
             </li>
           </ol>
 
           <div class="callout ok">
-            <div class="callout-title">Tip: Click Any Screenshot to Zoom</div>
+            <div class="callout-title">Tip · Click Any Screenshot to Inspect Full-Size</div>
             <p>
-              Every screenshot in this manual can be clicked to open a full-resolution lightbox view so you can inspect individual
-              buttons, fluoroscopic markers, and catheter indicators clearly. Press <kbd>Esc</kbd> to close.
+              Every screenshot in this manual opens in a full-resolution lightbox when clicked so you can inspect fluoroscopic
+              markers, catheter tips, and console controls closely. Press <kbd>Esc</kbd> to close.
             </p>
           </div>
         </section>
 
-        <!-- Section 1: Case Prep -->
+        <!-- Section 1: Torq Cases -->
         <section class="doc-section" id="case-prep">
-          <h2><span class="sec-num">1</span> Case Prep &amp; Real Patient Scans</h2>
+          <h2><span class="sec-num">01</span> Torq Cases &amp; Real Patient Scans</h2>
           <p>
-            Before entering the angiography suite, <strong>Case Prep</strong> works like a hospital RIS/PACS workstation where you
-            inspect patient imaging, verify vascular anatomy, customize occlusion parameters, or import your own hospital scans.
+            Before entering the angiography room, <strong>Torq Cases</strong> gives you a calm pre-operative workstation with
+            two focused views: <strong>Briefing</strong> (default: 3D Vascular Twin alongside <em>The problem</em>,
+            <em>The plan</em>, and <em>Anatomy at a glance</em>) and <strong>Scan &amp; clot setup</strong> (synchronized
+            3-plane MPR stacked over the 3D Vascular Twin for inspecting slices, moving the occlusion, or tuning thrombus
+            histology).
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/01-case-prep-mpr.png"
-              alt="NeuroVIST Case Prep screen showing TopCoW 2024 worklist, Pre-Op Anatomy Intelligence strip, Axial Coronal Sagittal MPR planes, 3D Vascular Twin, and Practice vs Exam mode switch"
+              alt="TORQ M1 Torq Cases workstation on the Scan and clot setup tab showing the TopCoW 2024 case list, 3-plane MPR slices, 3D Vascular Twin, Clot controls, and Vulcanite and Glacier header"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Case Prep &amp; Pre-Op Anatomy Intelligence:</strong> Real TopCoW 2024 worklist, automatic Pre-Op Anatomy strip (Arch Type, Siphon Grade, Caliber, Clot→Bifurcation, Optimal Plane A, strategy), synchronized 3-plane MPR, and 3D Vascular Twin.</span>
+              <span><strong>Torq Cases — Scan &amp; clot setup:</strong> TopCoW 2024 worklist on the left, synchronized Axial / Coronal / Sagittal MPR over the 3D Vascular Twin, clot length &amp; firmness controls, scan display presets, and <code>Guided / Exam</code> + <code>Start case</code> header.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <div class="card-grid">
+          <div class="card-grid card-grid-2">
             <div class="card">
-              <div class="card-kicker">Patient Worklist</div>
-              <h4>Real TopCoW 2024 + Synthetic Cases</h4>
+              <div class="card-kicker">Case Library</div>
+              <h4>Real Patient Scans + Training Anatomy</h4>
               <p>
-                Choose from <strong>3 real anonymized clinical scans</strong> (Right M1 CTA, Basilar Tip CTA, Left M1 3T TOF-MRA from
-                University Hospital Zurich) or <strong>4 structured training scenarios</strong> (Type I/III aortic arches, M2 division, Carotid-T).
+                Choose from <strong>3 real anonymized clinical scans</strong> from the <em>TopCoW 2024</em> benchmark
+                (Right M1 CTA, Basilar tip CTA, Left M1 3T TOF-MRA) or <strong>4 training anatomy</strong> scenarios
+                (Type I/III aortic arches, Left M2 division, Right carotid terminus).
               </p>
             </div>
             <div class="card">
-              <div class="card-kicker">3-Plane MPR</div>
-              <h4>Axial, Coronal &amp; Sagittal Review</h4>
+              <div class="card-kicker">Briefing Tab</div>
+              <h4>Pre-Op Anatomy Intelligence</h4>
               <p>
-                Scroll the mouse wheel or drag the <code>Z / Y / X</code> sliders to scrub slices. Switch windowing presets
-                (<strong>CTA</strong>, <strong>Brain</strong>, <strong>Bone</strong>, <strong>MRA</strong>, <strong>MIP</strong>) or click
-                <strong>Center Clot</strong> to jump straight to the thrombus crosshair.
+                Automatically computes <strong>Aortic arch</strong> (Type I–III), <strong>Carotid / Vertebral bends</strong>
+                (Siphon Grade I–IV), <strong>Artery width at the clot</strong>, optimal non-foreshortened Plane A working
+                angle, and recommended strategy (Solumbra, SAVE, or ADAPT).
               </p>
             </div>
             <div class="card">
-              <div class="card-kicker">Custom Placement &amp; Import</div>
-              <h4>Click Any Vessel or Import Scans</h4>
+              <div class="card-kicker">Scan &amp; Clot Setup</div>
+              <h4>3-Plane MPR &amp; Custom Clot</h4>
               <p>
-                Click any artery on the MPR or 3D Vascular Twin to relocate the occlusion. Drag-and-drop or import hospital
-                <code>.nii.gz</code>, multi-slice <code>.dcm</code> DICOM series, or 2D angio images from the bottom-left card.
+                Switch window presets (<strong>Arteries</strong>, <strong>Brain</strong>, <strong>Bone</strong>,
+                <strong>MR</strong>), toggle <strong>Thick slab</strong> (MIP) or <strong>Show vessels</strong>, click any
+                artery in MPR or 3D to relocate the clot, and tune <strong>Length</strong> (<code>8–24 mm</code>) and
+                <strong>Firmness</strong> (<strong>Soft</strong>, <strong>Mixed</strong>, <strong>Firm</strong>).
               </p>
             </div>
             <div class="card">
-              <div class="card-kicker">Thrombus &amp; Mode</div>
-              <h4>Clot Firmness &amp; Practice / Exam</h4>
+              <div class="card-kicker">Import &amp; Launch</div>
+              <h4>DICOM / NIfTI Import &amp; Settings</h4>
               <p>
-                Expand <strong>Advanced segmentation &amp; thrombus setup</strong> at the bottom to adjust clot length (<code>6–24 mm</code>)
-                and histology (<strong>Soft</strong>, <strong>Mixed</strong>, or <strong>Firm / calcified</strong>). Toggle <strong>Practice</strong>
-                vs <strong>Exam</strong> (Fellowship Blind Exam) before clicking <strong>Open in Angio Suite →</strong>.
+                Drop or click <strong>Import a scan…</strong> to load local <code>.dcm</code> series, <code>.nii</code> /
+                <code>.nii.gz</code> volumes, or 2D angiogram images into <strong>Your scans</strong>. Use the top-right
+                <strong>Settings</strong> gear menu beside <strong>Manual</strong> and <strong>Help</strong> to switch themes,
+                or toggle <strong>Guided / Exam</strong> before clicking <strong>Start case</strong>.
               </p>
             </div>
           </div>
         </section>
 
-        <!-- Section 2: Biplane Angio Suite Layout -->
+        <!-- Section 2: Procedure Screen & 3-Card Dock -->
         <section class="doc-section" id="angio-layout">
-          <h2><span class="sec-num">2</span> Biplane Angio Suite Layout</h2>
+          <h2><span class="sec-num">02</span> Procedure Screen &amp; 3-Card Dock</h2>
           <p>
-            The Angio Suite mirrors a clinical biplane neuro-interventional monitor bank and tableside joystick module. All visual
-            elements follow strict <strong>progressive disclosure</strong>: only controls relevant to your active step appear, keeping
-            the screen uncluttered even on compact laptop displays (<code>1280×800</code>).
+            The procedure screen is engineered around strict <strong>progressive disclosure</strong>: a spotless top bar,
+            dark image wells for X-ray and 3D monitors, a single <strong>Guidance bar</strong> underneath, and a compact
+            3-card dock (<strong>Devices · Move · Actions</strong>). Secondary tools stay neatly tucked inside the
+            <strong>More</strong> drawer (<kbd>M</kbd>) so the suite remains calm even on <code>1280×800</code> laptops.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/02-native-fluoroscopy.png"
-              alt="NeuroVIST Biplane Angio Suite in Native Live Fluoroscopy showing Plane A Frontal, Plane B Lateral, 3D Vascular Twin, top vitals bar, guidance strip, and 4-zone bedside console"
+              alt="TORQ M1 Procedure screen in Two X-rays plus 3D layout showing Plane A Frontal, Plane B Lateral, 3D Vascular Twin, spotless top header, Guidance bar, and 3-card Devices Move Actions dock"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Angio Suite Overview:</strong> Plane A (Frontal) + Plane B (Lateral) monochrome fluoroscopy, live 3D Vascular Twin, step strip, and 4-zone Bedside Console.</span>
+              <span><strong>Procedure Screen (Two X-rays + 3D):</strong> Frontal Plane A, Lateral Plane B, smooth Fresnel glass 3D Vascular Twin, 5-phase top header, <code>Step 1 of 8</code> Guidance bar, and the 3-card <code>Devices · Move · Actions</code> dock.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
@@ -940,21 +1112,21 @@
           <figure class="shot">
             <img
               src="./screenshots/18-smooth-3d-twin-wire-biomechanics.png"
-              alt="Macro close-up of the smooth Fresnel glass 3D Vascular Twin showing seamless translucent arteries, rounded thrombus meniscus, and lumen-constrained 0.014 inch J-tip microwire with FLOW toggle"
+              alt="X-ray plus 3D layout focused on the smooth Fresnel glass 3D Vascular Twin with lumen-constrained microwire and catheter curving cleanly through the carotid siphon into the MCA"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Smooth Fresnel Glass 3D Twin &amp; Endoluminal Wire Biomechanics:</strong> Seamless 16-sided glass arteries (zero cross-section rings), rounded clot dome, clickable <code>FLOW</code> toggle, and a lumen-constrained J-tip that elastically deflects while subtly tenting and shifting compliant arterial walls.</span>
+              <span><strong>Smooth Fresnel Glass 3D Vascular Twin &amp; Endoluminal Biomechanics:</strong> Seamless 16-sided glass arteries, rounded clot meniscus, optional blood-flow animation, and a lumen-constrained <code>0.014″</code> J-tip wire that elastically deflects and subtly tents compliant vessel walls without escaping the lumen.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3>Screen Zones at a Glance</h3>
+          <h3>Screen Architecture at a Glance</h3>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Area</th>
+                  <th style="width: 210px;">Surface</th>
                   <th>What You See</th>
                   <th>How You Use It</th>
                 </tr>
@@ -962,184 +1134,184 @@
               <tbody>
                 <tr>
                   <td><strong>Top Header Bar</strong></td>
-                  <td>Stage tabs, active case tag, live ECG waveform &amp; BP, Fluoro time, DAP dose (<code>mGy·cm²</code>), contrast volume (<code>mL</code>), live <code>mTICI</code>, audio mute, <strong>Controls</strong>, and <strong>End Case</strong>.</td>
-                  <td>Monitor patient safety metrics and radiation/contrast limits at a glance; toggle cath-lab audio or open Case Debrief anytime.</td>
+                  <td><strong>← Cases</strong>, <code>TORQ M1</code> mark, case name &amp; patient info, mode badge (<code>Guided</code> / <code>Exam</code> / <code>Demo</code>), 5-phase progress track (<code>1 Angiogram → 5 Confirm</code>), live <code>Time · X-ray · Contrast</code> stats, sound mute, <strong>Help</strong>, <strong>More</strong>, and <strong>Finish</strong>.</td>
+                  <td>Check procedure progress and contrast/fluoro budget at a glance, mute cath-lab audio, open <strong>More</strong> (<kbd>M</kbd>), or open <strong>Results</strong> via <strong>Finish</strong>.</td>
                 </tr>
                 <tr>
-                  <td><strong>Procedure &amp; Layout Toolbar</strong></td>
-                  <td>5-stage progress pills (<code>1 Baseline DSA → 5 Control DSA</code>), view selector (<strong>Biplane</strong>, <strong>Biplane + 3D</strong>, <strong>Plane A + 3D</strong>), <strong>Replay DSA</strong>, <strong>Auto Demo</strong>, <strong>Proctor</strong>, <strong>Exam</strong>, and <kbd>?</kbd> guide.</td>
-                  <td>Switch viewport layouts, review saved DSA runs, launch Auto Demo, or toggle Blind Exam Mode.</td>
+                  <td><strong>Monitor Bay</strong></td>
+                  <td>Three layouts via <strong>More → View → Screens</strong>: <strong>X-ray + 3D</strong>, <strong>Two X-rays</strong> (biplane), or <strong>Two X-rays + 3D</strong>.</td>
+                  <td>Drag any X-ray to rotate the C-arm, <kbd>Shift</kbd>+drag to pan the table, scroll to zoom FOV, double-click to recentre; drag/scroll the 3D view to orbit.</td>
                 </tr>
                 <tr>
-                  <td><strong>Live Guidance Strip</strong></td>
-                  <td>Single calm instruction line showing your current clinical step, emerald milestone confirmations, or amber safety alerts with 1-click corrective actions.</td>
-                  <td>Follow the right-aligned quick action button (e.g., <strong>Run Baseline DSA</strong>, <strong>Capture Roadmap</strong>, <strong>Switch to Cyclic 2Hz</strong>).</td>
+                  <td><strong>Guidance Bar</strong></td>
+                  <td>Calm single-row coach showing <code>Step 1 of 8</code>–<code>Step 8 of 8</code> (or <code>Careful</code> / <code>Urgent</code> / <code>Done</code>), plain instructions with keycaps, and at most one primary Glacier action button.</td>
+                  <td>Click the primary button on the right or press the highlighted key in the dock below. Hidden during <strong>Torq Exam</strong>.</td>
                 </tr>
                 <tr>
-                  <td><strong>Zone 1 · Coaxial Stack</strong></td>
-                  <td>5 nested devices: <code>1 8F BGC</code>, <code>2 6F Asp</code>, <code>3 Micro</code>, <code>4 0.014″ Wire</code>, <code>5 Stent</code> with real-time anatomical location.</td>
-                  <td>Click a row or press <kbd>1</kbd>–<kbd>5</kbd> to select which catheter/wire you are driving.</td>
+                  <td><strong>Dock · Devices</strong></td>
+                  <td>Five nested coaxial tools with identity color dots (hollow until inserted) and live tip location: <code>1 Balloon guide</code> (8F BGC), <code>2 Aspiration</code> (6F), <code>3 Microcatheter</code> (0.021″), <code>4 Wire</code> (0.014″), <code>5 Stent retriever</code>.</td>
+                  <td>Click any tile or press <kbd>1</kbd>–<kbd>5</kbd> to choose the active instrument. Active states (<code>Inflated</code>, <code>Suction on</code>, <code>Deployed</code>) appear on the tile.</td>
                 </tr>
                 <tr>
-                  <td><strong>Zone 2 · Drive &amp; Torque</strong></td>
-                  <td><strong>Retract</strong> (<kbd>S</kbd>) / <strong>Advance</strong> (<kbd>W</kbd>), proportional push/pull slider, live <strong>Tip Force (N)</strong> &amp; <strong>Vessel Shift (mm)</strong>, and the rotary <strong>J-Tip / Bevel 35°</strong> torque dial.</td>
-                  <td>Push/pull smoothly (hold <kbd>Shift</kbd> for fine control); tap <kbd>A</kbd>/<kbd>D</kbd> for ±15° turns or hold to spin smoothly.</td>
+                  <td><strong>Dock · Move</strong></td>
+                  <td><strong>Retract</strong> (<kbd>S</kbd>) &amp; <strong>Advance</strong> (<kbd>W</kbd>) hold buttons, rotary <strong>Steering dial</strong> with <kbd>A</kbd>/<kbd>D</kbd> buttons (J-tip icon on Wire; 35° bevel icon on Aspiration), live <strong>Force (N)</strong> meter, and guided fork / suction gap readout.</td>
+                  <td>Hold <kbd>W</kbd>/<kbd>S</kbd> (add <kbd>Shift</kbd> for slow precision); tap <kbd>A</kbd>/<kbd>D</kbd> for ±15°, hold to spin, or drag the dial. Enable <strong>Precision controls</strong> in Settings for a speed lever, <code>±2.5 mm</code> step buttons, and manual <strong>X-ray</strong> pedal.</td>
                 </tr>
                 <tr>
-                  <td><strong>Zone 3 · X-Ray &amp; Angio</strong></td>
-                  <td><strong>Fluoro</strong> (<kbd>Space</kbd>), <strong>Inject</strong> (<kbd>C</kbd>), <strong>DSA</strong> (<kbd>X</kbd>), <strong>Roadmap</strong> (<kbd>R</kbd>), and the <strong>C-Arm &amp; DSA Tools</strong> drawer toggle.</td>
-                  <td>Operate foot pedals and imaging modes, or open the C-Arm drawer to adjust angles, collimation, and pixel shift.</td>
-                </tr>
-                <tr>
-                  <td><strong>Zone 4 · Thrombectomy</strong></td>
-                  <td><strong>BGC Balloon</strong> (<kbd>B</kbd>), <strong>Aspiration</strong> (<kbd>V</kbd>), and <strong>Deploy Stent</strong> (<kbd>U</kbd>). Contextual pills (<code>Cyclic 2Hz</code>, <code>Fluff +35%</code>) appear only while active.</td>
-                  <td>Control flow arrest, vacuum aspiration (Static or Cyclic 2 Hz), and stentriever unsheathing / Push-and-Fluff.</td>
+                  <td><strong>Dock · Actions</strong></td>
+                  <td>2×3 grid: <strong>Angiogram</strong> (<kbd>X</kbd>), <strong>Roadmap</strong> (<kbd>R</kbd>), <strong>Contrast puff</strong> (<kbd>C</kbd>), <strong>Balloon</strong> (<kbd>B</kbd>), <strong>Suction</strong> (<kbd>V</kbd>), <strong>Deploy stent</strong> (<kbd>U</kbd>), plus <strong>Replay</strong> and contextual pills (<strong>Pulsed</strong> <kbd>Shift+V</kbd>, <strong>Firm grip</strong> <kbd>Shift+U</kbd>) strictly while active.</td>
+                  <td>Run timed DSA, capture live roadmaps, arrest flow, engage static/pulsed suction, or unsheathe the stent retriever with live grip progress fill.</td>
                 </tr>
               </tbody>
             </table>
           </div>
         </section>
 
-        <!-- Section 3: Imaging, Polychromatic DSA & 3D Roadmap -->
+        <!-- Section 3: Fluoro, Polychromatic DSA & 3D Roadmap -->
         <section class="doc-section" id="imaging-dsa">
-          <h2><span class="sec-num">3</span> Fluoro, Polychromatic DSA &amp; Angle-Tracking 3D Roadmap</h2>
+          <h2><span class="sec-num">03</span> Fluoro, Polychromatic DSA &amp; 3D Roadmap</h2>
           <p>
-            NeuroVIST's X-ray imaging uses a <strong>3-pass WebGL2 GPU pipeline</strong> simulating a 6-bin NIST polychromatic spectrum
-            (<code>31–80 keV</code>) with true <strong>33.17 keV iodine K-edge</strong> attenuation, <strong>78.39 keV platinum marker K-edge</strong>,
-            bone beam hardening, focal-spot blur, signal-dependent CsI detector quantum grain, and subtle skull subtraction dipole ghosts.
+            TORQ M1 synthesizes fluoroscopy and DSA through a <strong>3-pass WebGL2 GPU pipeline</strong> simulating a 6-bin
+            NIST polychromatic X-ray spectrum (<code>31–80 keV</code>) with physical <strong>33.17 keV iodine K-edge</strong>
+            and <strong>78.39 keV platinum marker K-edge</strong> attenuation, bone beam hardening, focal-spot blur,
+            signal-dependent CsI detector grain, and subtle skull subtraction dipole ghosts.
           </p>
 
-          <h3>Baseline Digital Subtraction Angiography (DSA)</h3>
+          <h3>Polychromatic Baseline Angiogram (DSA)</h3>
           <p>
-            Click <strong>DSA</strong> (<kbd>X</kbd>) or <strong>Run Baseline DSA</strong> to acquire a timed mask-subtracted angiogram
-            (<code>3 f/s</code> arterial → <code>1.5 f/s</code> venous). On a proximal Right M1 occlusion, you will see normal opacification
-            of the ICA siphon and ACA fan with a sharp, blunt meniscus cutoff at the M1 thrombus and delayed pial collaterals.
+            Press <kbd>X</kbd> or click <strong>Angiogram</strong> (or <strong>Run angiogram</strong> on the Guidance bar) to
+            record a timed mask-subtracted angiogram (<code>3 f/s</code> arterial → <code>1.5 f/s</code> venous). On a
+            proximal Right M1 occlusion, the ICA siphon and ACA fan opacify crisply up to an abrupt blunt meniscus cutoff at
+            the clot, with delayed leptomeningeal collateral blush.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/03-polychromatic-baseline-dsa.png"
-              alt="WebGL2 polychromatic Baseline DSA showing dark opacified ICA and ACA, abrupt blunt Right M1 occlusion cutoff, subtle dipole skull ghosts, and CsI detector grain"
+              alt="TORQ M1 WebGL2 polychromatic Baseline DSA showing dark opacified ICA and ACA with a blunt Right M1 occlusion meniscus and subtle subtraction bone ghosts"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>WebGL2 Polychromatic Baseline DSA:</strong> Pure monochrome logarithmic subtraction clearly demonstrates the abrupt Right M1 occlusion meniscus and bone-edge subtraction ghosts.</span>
+              <span><strong>WebGL2 Polychromatic Baseline DSA:</strong> Monochrome logarithmic subtraction cleanly reveals the blunt Right M1 cutoff, iodine K-edge vessel density, and subtle bone-edge subtraction ghosts.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
           <h3>Live Angle-Tracking 3D Roadmap</h3>
           <p>
-            Once arterial vessels have opacified during Baseline DSA, press <kbd>R</kbd> (or click <strong>Capture Roadmap</strong>).
-            NeuroVIST activates <strong><code>3D ROADMAP</code></strong> (modeled on Philips <em>VesselNavigator</em> and Siemens <em>syngo 3D Roadmap</em>):
-            a bright silver-white subtracted arterial tree overlaid onto live fluoroscopy so your dark radiopaque wires and catheters stand out cleanly.
+            Once the arteries fill on your Baseline DSA, press <kbd>R</kbd> (or click <strong>Roadmap</strong> /
+            <strong>Capture roadmap</strong>). TORQ M1 locks a live <strong><code>3D ROADMAP</code></strong> (modeled on
+            Philips <em>VesselNavigator</em> and Siemens <em>syngo 3D Roadmap</em>): a luminous silver-white subtracted
+            arterial tree laid over live fluoroscopy so dark radiopaque wires and catheters stand out effortlessly.
           </p>
           <p>
-            Unlike a frozen 2D mask, <strong>3D Roadmap tracks the C-arm in real time</strong>: drag either detector canvas to rotate
-            into any LAO/RAO or CRAN/CAUD oblique working view, pan (<kbd>Shift</kbd>+drag), or zoom (mouse wheel), and the 3D arterial
-            roadmap dynamically re-projects pixel-locked onto the rotated skull and catheters <em>without injecting additional contrast</em>.
+            Unlike a static 2D mask, <strong>3D Roadmap tracks the C-arm in real time</strong>: drag either X-ray monitor to
+            any LAO/RAO or CRAN/CAUD working projection, pan (<kbd>Shift</kbd>+drag), or zoom (scroll wheel), and the 3D
+            arterial mask dynamically re-projects pixel-locked to the skull and coaxial stack <em>without injecting extra contrast</em>.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/04-3d-roadmap-angle-tracking.png"
-              alt="Live Angle-Tracking 3D Roadmap rotated to LAO 37 CRAN 23 showing the silver-white arterial tree staying locked to the rotated skull and dark catheters without re-injecting contrast"
+              alt="TORQ M1 Live Angle-Tracking 3D Roadmap with microwire and microcatheter advancing through the carotid siphon under pixel-locked arterial overlay"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Live Angle-Tracking 3D Roadmap:</strong> Plane A rotated to <code>LAO 37° CRAN 23°</code> — the translucent 3D arterial mask stays pixel-locked to the rotated skull and coaxial stack with zero extra contrast.</span>
+              <span><strong>Live Angle-Tracking 3D Roadmap:</strong> Translucent arterial tree stays pixel-locked onto the rotated skull and advancing coaxial wire/microcatheter across working-angle changes with zero extra contrast.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
         </section>
 
-        <!-- Section 4: C-Arm & DSA Tools Drawer -->
+        <!-- Section 4: The More Drawer -->
         <section class="doc-section" id="carm-tools">
-          <h2><span class="sec-num">4</span> C-Arm &amp; DSA Tools Drawer</h2>
+          <h2><span class="sec-num">04</span> The <code>More</code> Drawer (View · Imaging · Training · Settings)</h2>
           <p>
-            Click <strong>C-Arm &amp; DSA Tools</strong> in Zone 3 whenever you want fine-grained control over projections, collimation,
-            post-processing, injection flow rate, or optional teaching overlays. The drawer closes automatically or via its <code>×</code> button
-            so your monitors stay clean while navigating.
+            Click <strong>More</strong> in the top header (or press <kbd>M</kbd>) to slide open the single level-2 drawer
+            over the right edge of the monitor bay. Every non-core tool is organized into four clean tabs:
+            <strong>View</strong>, <strong>Imaging</strong>, <strong>Training</strong>, and <strong>Settings</strong>.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/05-carm-dsa-tools.png"
-              alt="C-Arm and DSA Tools drawer showing Plane A and Plane B working views, LAO/CRAN sliders, FOV 32 to 11 cm, collimation shutters, Auto Pixel Shift, Landmarking, contrast rate, and optional teaching overlays"
+              alt="TORQ M1 More drawer open on the View tab showing Screens layout picker, Frontal and Lateral X-ray angle presets, LAO/CRAN tilt sliders, Zoom, beam collimation shutters, and Overlays"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>C-Arm &amp; DSA Tools Drawer:</strong> One-click Working Views, FOV magnification (<code>32 → 11 cm</code>), radiation collimation shutters, DSA Pixel Shift / Landmarking, and optional 3D teaching overlays.</span>
+              <span><strong>More → View Tab:</strong> Monitor layout selector (<code>X-ray + 3D</code>, <code>Two X-rays</code>, <code>Two X-rays + 3D</code>), working-angle presets, Left/right &amp; Head/foot tilt sliders, Zoom (<code>Wide</code> → <code>Closest</code>), and beam collimation shutters.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
           <ul>
-            <li><strong>Working Views:</strong> Jump straight to <em>AP Townes</em>, <em>Lateral</em>, <em>R-M1 Working</em>, <em>L-M2 Working</em>, <em>Basilar Tip</em>, or <em>Arch LAO 35°</em> on Plane A or Plane B.</li>
-            <li><strong>Field of View &amp; Collimation:</strong> Magnify down to <code>16 cm</code> or <code>11 cm</code> for delicate M1/M2 crossing, and narrow X/Y collimation shutters to reduce DAP dose and sharpen image contrast.</li>
-            <li><strong>DSA Image Tools:</strong> Apply <strong>Auto Pixel Shift</strong> (or manual <code>ΔX / ΔY</code>) to correct patient-motion bone ghosts, and tune <strong>Landmarking (%)</strong> to keep faint anatomical skull reference visible in DSA.</li>
-            <li><strong>Contrast Injection:</strong> Select injection rate (<code>3 / 5 / 8 mL/s</code>) and choose which lumen injects (8F BGC, 6F Aspiration, or Microcatheter).</li>
-            <li><strong>3D Imaging &amp; ALARA:</strong> Run a 200° <strong>3DRA Angle Spin</strong> (auto-snapping Plane A to the non-foreshortened Optimal Working Angle), launch a <strong>Table-Side DynaCT</strong> hemorrhage check, and monitor live <strong>Peak Skin Dose (PSD mGy)</strong>.</li>
-            <li><strong>Teaching Overlays, Drills &amp; Safe Reset:</strong> Optionally enable <em>3D Vessel Overlay</em>, <em>C-Arm Beams in 3D</em>, or <em>Vessel Labels</em>, launch on-demand <strong>Spasm Drill</strong> or <strong>Perf. Drill</strong> crisis rehearsals, or reset safely via the 2-click <strong>Confirm Reset?</strong> guard.</li>
+            <li><strong>View Tab:</strong> Pick <strong>Screens</strong> layout, select <strong>Frontal</strong> or <strong>Lateral</strong> arm, apply <strong>Best view for this case</strong> or 6 standard presets (<em>AP Townes</em>, <em>Lateral 90°</em>, <em>Aortic arch</em>, <em>Right M1</em>, <em>Left M2</em>, <em>Basilar tip</em>), fine-tune <strong>Left / right tilt</strong> (LAO/RAO) and <strong>Head / foot tilt</strong> (CRAN/CAUD), set <strong>Zoom</strong> (<code>32 / 22 / 16 / 11 cm</code>), tighten <strong>Narrow the beam</strong> collimation shutters, or toggle <strong>Overlays</strong> (<em>Detailed read-outs on the X-ray</em>, <em>Show arteries on the X-ray</em>, <em>Artery names</em>, <em>Blood-flow animation in 3D</em>, <em>X-ray beams in 3D</em>).</li>
+            <li><strong>Imaging Tab:</strong> Click <strong>Replay last angiogram</strong>, tune <strong>Contrast</strong> (<strong>Injection speed</strong> <code>3 / 5 / 8 mL/s</code> and <strong>Inject through</strong> Balloon guide / Aspiration catheter / Microcatheter), use <strong>Clean up the angiogram</strong> (<strong>Align automatically</strong> or manual horizontal/vertical pixel shift + <strong>Bone landmarks %</strong>), run <strong>3D spin — find the best angle</strong> (200° 3DRA) or <strong>CT check for bleeding</strong> (table-side <em>DynaCT</em>), and check live <strong>Highest dose on the skin</strong> (Peak Skin Dose in <code>mGy</code>).</li>
+            <li><strong>Training Tab:</strong> Switch <strong>Guidance</strong> between <strong>Guided</strong> and <strong>Exam</strong>, toggle <strong>Watch demo</strong> (<kbd>P</kbd>), track the 8-step <strong>Checklist</strong>, trigger <strong>Practice an emergency</strong> drills (<strong>Artery spasm</strong> / <strong>Artery puncture</strong>), or safely reset via the 2-click <strong>Restart case</strong> guard.</li>
+            <li><strong>Settings Tab:</strong> Switch console finish under <strong>TORQ M1 theme</strong> (<strong>Vulcanite &amp; Glacier</strong> / <strong>Wetzlar Red</strong>), toggle <strong>Sound</strong> and <strong>Precision controls</strong>, open <strong>Controls and shortcuts</strong> (<kbd>?</kbd>) or this manual, connect a <strong>Torq Bench (USB rig)</strong>, and verify WASM/WebGL2 engine acceleration.</li>
           </ul>
         </section>
 
-        <!-- Section 5: Solumbra Stentriever + Push-and-Fluff -->
+        <!-- Section 5: Workflow A — Solumbra + Firm Grip -->
         <section class="doc-section" id="workflow-solumbra">
-          <h2><span class="sec-num">5</span> Workflow A: Solumbra Stentriever &amp; Push-and-Fluff</h2>
+          <h2><span class="sec-num">05</span> Workflow A: Solumbra Stent Retriever &amp; Firm Grip</h2>
           <p>
-            The <strong>Solumbra / SAVE combined technique</strong> pairs a Solitaire X stentriever with proximal 6F aspiration and
-            8F Balloon Guide Catheter (BGC) flow arrest for reliable first-pass recanalization.
+            The <strong>Solumbra / SAVE combined technique</strong> pairs a Solitaire X stent retriever with proximal 6F
+            aspiration and 8F Balloon Guide Catheter flow arrest for dependable first-pass recanalization.
           </p>
 
           <ol class="steps">
             <li class="step-item">
               <span class="step-badge">1</span>
               <div>
-                <strong>Baseline DSA &amp; 3D Roadmap</strong>
-                <p>Press <kbd>X</kbd> to locate the occlusion cutoff, then press <kbd>R</kbd> to lock your live <strong>3D Roadmap</strong>.</p>
+                <strong>Take the First Angiogram &amp; Save a Roadmap</strong>
+                <p>Press <kbd>X</kbd> to locate the occlusion meniscus, then press <kbd>R</kbd> to lock your live angle-tracking <strong>Roadmap</strong>.</p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">2</span>
               <div>
-                <strong>Steer the 0.014″ Microwire Across the Clot</strong>
+                <strong>Cross the Clot with the 0.014″ Wire</strong>
                 <p>
-                  Select <code>4 0.014″ Wire</code> (<kbd>4</kbd>). Advance with <kbd>W</kbd>; when approaching the ICA terminus or M1 bifurcation,
-                  rotate the curved J-tip with <kbd>A</kbd>/<kbd>D</kbd> toward the target branch and gently cross the thrombus into distal M2.
+                  Select <code>4 Wire</code> (<kbd>4</kbd>). Hold <kbd>W</kbd> to advance; near the ICA terminus or M1 fork,
+                  use <kbd>A</kbd>/<kbd>D</kbd> (or drag the steering dial) until the guided hint reads <strong>Aligned</strong>,
+                  then gently cross the clot into distal M2 (hold <kbd>Shift</kbd> inside a firm thrombus).
                 </p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">3</span>
               <div>
-                <strong>Track the Microcatheter &amp; 6F Aspiration Catheter</strong>
+                <strong>Track the Microcatheter &amp; Aspiration Catheter</strong>
                 <p>
-                  Select <code>3 Micro</code> (<kbd>3</kbd>) and track it over the wire just distal to the thrombus. Then select
-                  <code>2 6F Asp</code> (<kbd>2</kbd>) and advance it cleanly up to the proximal clot face (within <code>2–6 mm</code>).
+                  Select <code>3 Microcatheter</code> (<kbd>3</kbd>) and advance over the wire just distal to the thrombus.
+                  Select <code>2 Aspiration</code> (<kbd>2</kbd>) and bring the 6F tip smoothly up to the proximal clot face
+                  (within <code>2–6 mm</code>).
                 </p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">4</span>
               <div>
-                <strong>Deploy Stentriever &amp; Optional Active Push-and-Fluff</strong>
+                <strong>Deploy Stent &amp; Optional Firm Grip (Push-and-Fluff)</strong>
                 <p>
-                  Press <kbd>U</kbd> (<strong>Deploy Stent</strong>) to unsheathe the Solitaire X Nitinol mesh across the thrombus.
-                  While deployed, an inline <strong>Fluff</strong> pill (<kbd>Shift</kbd>+<kbd>U</kbd>) appears right beside <strong>Resheathe</strong>:
-                  engaging <strong>Active Push-and-Fluff</strong> expands the stent cell diameter by <code>+35%</code> for faster clot
-                  integration and improved grip around sharp carotid siphon bends (monitor vessel wall strain carefully!).
+                  Press <kbd>U</kbd> (<strong>Deploy stent</strong>) to unsheathe the Nitinol mesh across the clot. While
+                  deployed, a contextual <strong>Firm grip</strong> pill (<kbd>Shift</kbd>+<kbd>U</kbd>) appears in the
+                  Actions header: enabling <strong>Active Push-and-Fluff</strong> expands the stent radial flare by
+                  <code>+35%</code> for faster integration and stronger retention around tight siphon curves (watch the
+                  force meter!).
                 </p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">5</span>
               <div>
-                <strong>Wait for Integration, Arrest Flow &amp; Retrieve Slowly</strong>
+                <strong>Wait for Grip, Arrest Flow &amp; Pull Back Gently</strong>
                 <p>
-                  Allow integration to reach <code>≥ 65–100%</code> (~3–4 seconds). Inflate <strong>BGC Balloon</strong> (<kbd>B</kbd>) to
-                  arrest antegrade flow, engage <strong>Aspiration</strong> (<kbd>V</kbd>), select <code>5 Stent</code> (<kbd>5</kbd>), and pull back
-                  slowly with <kbd>S</kbd> (keep retrieval speed <code>&lt; 10 mm/s</code> to prevent distal embolization and M1 perforator stretch!).
+                  Wait until the Actions button fills from <code>Gripping XX%</code> to <code>Gripped — pull back</code>.
+                  Inflate <strong>Balloon</strong> (<kbd>B</kbd>), turn <strong>Suction</strong> (<kbd>V</kbd>) ON, select
+                  <code>5 Stent retriever</code> (<kbd>5</kbd>), and pull back steadily with <kbd>Shift</kbd>+<kbd>S</kbd>
+                  (keep withdrawal speed <code>&lt; 10 mm/s</code> to prevent distal embolization and M1 perforator stretch).
                 </p>
               </div>
             </li>
@@ -1148,382 +1320,430 @@
           <figure class="shot">
             <img
               src="./screenshots/06-stentriever-push-fluff.png"
-              alt="Solitaire X Stentriever deployed across M1 thrombus with Active Push-and-Fluff (+35% radial flare) engaged in Zone 4"
+              alt="TORQ M1 stent retriever deployed across the Right M1 clot with Firm grip Push-and-Fluff active in the Actions dock"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Stentriever &amp; Active Push-and-Fluff:</strong> Solitaire X mesh deployed across the thrombus with <code>Fluff +35%</code> engaged in Zone 4 and live integration readout (<code>Integ. 44%</code>).</span>
+              <span><strong>Stent Retriever &amp; Firm Grip (Push-and-Fluff):</strong> Nitinol stent mesh deployed across the M1 thrombus with <code>Firm grip</code> (<kbd>Shift</kbd>+<kbd>U</kbd>) engaged and live grip progress visible on the Actions card.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
           <div class="callout warn">
-            <div class="callout-title">Clinical Pearl: Avoiding Sharp-Bend Shear-Off</div>
+            <div class="callout-title">Clinical Pearl · Avoiding Sharp-Bend Shear-Off</div>
             <p>
-              Dragging an unshielded bare stentriever far ahead of the 6F aspiration catheter (<code>&gt; 22 mm</code> gap) quickly across
-              the carotid siphon bend can shear the clot off the stent struts. Dock your 6F aspiration catheter close to the thrombus
-              (SAVE technique) or engage <strong>Push-and-Fluff</strong> and keep withdrawal speed gentle.
+              Pulling an unshielded stent retriever far ahead of the 6F aspiration catheter (<code>&gt; 22 mm</code> gap)
+              rapidly across the carotid siphon can shear the thrombus off the struts. Dock the aspiration catheter close to
+              the clot (SAVE technique) or enable <strong>Firm grip</strong> (<kbd>Shift</kbd>+<kbd>U</kbd>) and retract
+              slowly with <kbd>Shift</kbd>+<kbd>S</kbd>.
             </p>
           </div>
         </section>
 
-        <!-- Section 6: ADAPT + 35° Bevel + Cyclic 2 Hz + 3D Micro-CFD -->
+        <!-- Section 6: Workflow B — ADAPT + 35° Bevel + Pulsed 2 Hz + 3D Micro-CFD -->
         <section class="doc-section" id="workflow-adapt">
-          <h2><span class="sec-num">6</span> Workflow B: ADAPT Direct Aspiration, 35° Bevel &amp; Cyclic 2 Hz</h2>
+          <h2><span class="sec-num">06</span> Workflow B: ADAPT Aspiration, 35° Bevel &amp; Pulsed 2 Hz</h2>
           <p>
-            For <strong>ADAPT (A Direct Aspiration First-Pass Technique)</strong>, NeuroVIST runs a real-time
-            <strong>Hybrid 1D Tree ↔ Local 3D Clot-Face Micro-CFD Solver</strong> in compiled Rust/WASM alongside a
-            <strong>compressible porous viscoelastic clot model</strong>.
+            For direct aspiration (<strong>ADAPT</strong>), TORQ M1 runs a compiled Rust/WASM
+            <strong>Hybrid 1D Tree ↔ Local 3D Clot-Face Micro-CFD Solver</strong> (<code>512</code> velocity tracers) coupled
+            to a <strong>compressible porous viscoelastic clot plug</strong>.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/07-cyclic-aspiration-3d-micro-cfd.png"
-              alt="Cyclic 2 Hz aspiration corking a firm M1 thrombus with emerald BEVEL 35 degree torque dial, Gap 1.8 mm and Suction 85% readout, Cyclic 2Hz active pill, and glowing 3D micro-CFD velocity wake in the 3D Twin"
+              alt="TORQ M1 ADAPT 6F Aspiration catheter engaged at the clot with Pulsed 2 Hz suction active, aligned 35 degree bevel steering dial, and 3D Vascular Twin micro-CFD wake"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>ADAPT Cyclic 2 Hz &amp; 3D Micro-CFD Wake:</strong> Emerald <code>BEVEL 35°</code> dial aligned (<code>Gap 1.8 mm · Suction 85%</code>), <code>Cyclic 2Hz</code> unlocking &amp; corking a firm clot (<code>-26 inHg · Corked</code>), and live GPU 3D wake tracers swirling into the beveled 6F tip.</span>
+              <span><strong>ADAPT Pulsed 2 Hz &amp; 3D Micro-CFD Wake:</strong> 6F aspiration catheter docked at the clot face with the 35° angled bevel aligned, <code>Pulsed</code> (<kbd>Shift</kbd>+<kbd>V</kbd>) 2 Hz cyclic suction engaged, and live 3D micro-CFD velocity tracers swirling into the beveled tip.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3>How to Execute Direct Aspiration Like an Attending</h3>
+          <h3>Executing Direct Aspiration with Precision</h3>
           <ol class="steps">
             <li class="step-item">
               <span class="step-badge">1</span>
               <div>
                 <strong>Close the Gap to ≤ 2.0 mm (1/d² 3D Sink Physics)</strong>
                 <p>
-                  Select <code>2 6F Asp</code> (<kbd>2</kbd>) and advance smoothly up to the proximal clot face. Because local 3D suction
-                  velocity decays steeply with distance (<code>∝ 1/(d² + r²)</code>), Zone 2 automatically reveals a plain-English
-                  <strong><code>Gap X.X mm · Suction XX%</code></strong> strip whenever you are near the thrombus. Closing from <code>5 mm</code>
-                  to <code>≤ 2 mm</code> boosts capture efficiency from <code>&lt;25%</code> to <code>&gt;85%</code>.
+                  Select <code>2 Aspiration</code> (<kbd>2</kbd>) and advance cleanly to the proximal thrombus face. Because
+                  3D suction velocity decays steeply with stand-off distance (<code>∝ 1/(d² + r²)</code>), the Move card
+                  reveals a live <strong><code>X.X mm from the clot · suction XX%</code></strong> line once nearby — closing
+                  from <code>5 mm</code> to <code>≤ 2 mm</code> lifts capture efficiency from <code>&lt;25%</code> to
+                  <code>&gt;85%</code>.
                 </p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">2</span>
               <div>
-                <strong>Align the 35° Angled Aspiration Bevel</strong>
+                <strong>Align the 35° Angled Bevel Tip</strong>
                 <p>
-                  While <code>6F Asp</code> is selected, Zone 2's rotary dial smoothly adapts into an angled <strong><code>BEVEL 35°</code></strong>
-                  indicator, and the 3D Vascular Twin displays a rotating 35° obliquely beveled platinum cuff surrounded by
-                  <strong>512 GPU 3D micro-CFD wake velocity particles</strong>. Tap <kbd>A</kbd>/<kbd>D</kbd> to rotate the open bevel mouth directly
-                  onto the clot face until the dial turns <strong>emerald</strong> (<code>Suction ≥ 80%</code>) and wall-bypass leakage drops.
+                  When <code>2 Aspiration</code> is active, the Move card's rotary dial switches to the <strong>35° beveled
+                  catheter tip</strong>, and the 3D Vascular Twin renders the obliquely cut platinum cuff surrounded by
+                  <strong>512 GPU micro-CFD wake particles</strong>. Rotate with <kbd>A</kbd>/<kbd>D</kbd> (or drag the dial)
+                  until the ring highlights in Glacier Blue and shows <strong>Aligned</strong> (<code>≥ 80%</code> bevel
+                  alignment).
                 </p>
               </div>
             </li>
             <li class="step-item">
               <span class="step-badge">3</span>
               <div>
-                <strong>Engage Vacuum &amp; Unlock Firm Clots with Cyclic 2 Hz</strong>
+                <strong>Engage Suction &amp; Unlock Firm Clots with Pulsed 2 Hz</strong>
                 <p>
-                  Press <kbd>V</kbd> to start vacuum aspiration. As soon as suction turns ON, an inline <strong><code>Static → 2Hz</code></strong>
-                  toggle pill appears beside the Aspiration button (hidden at rest). Soft and mixed clots cork cleanly under Static
-                  <code>-28.6 inHg</code> suction; however, <strong>Firm / calcified fibrin clots</strong> stall at the catheter rim
-                  (<code>Rim lock</code> alert). Click <strong>Switch to Cyclic 2Hz</strong> (or press <kbd>Shift</kbd>+<kbd>V</kbd>) to engage
-                  <strong>2.0 Hz RapidPulse cyclic suction</strong> (<code>-18 ↔ -28.6 inHg</code> with synced rhythmic suction audio),
-                  expelling clot pore fluid to unlock rim-lock, drive ingestion to <code>100% (Corked)</code>, and gain <code>+35%</code>
-                  pull retention during steady withdrawal (<kbd>S</kbd>).
+                  Press <kbd>V</kbd> to turn <strong>Suction</strong> ON; the inline <strong>Pulsed</strong> pill
+                  (<kbd>Shift</kbd>+<kbd>V</kbd>) appears automatically in the Actions header. Soft and mixed clots cork
+                  cleanly under static <code>-28.6 inHg</code> vacuum, whereas <strong>Firm</strong> clots stall at the
+                  catheter rim (<code>Clot stuck</code>). Press <kbd>Shift</kbd>+<kbd>V</kbd> (or click
+                  <strong>Switch to pulsed suction</strong> on the Guidance bar) to oscillate <code>-18 ↔ -28.6 inHg</code>
+                  at <strong>2.0 Hz</strong> with rhythmic pump audio — expelling clot pore fluid to clear rim-lock, achieve
+                  <code>Clot captured</code>, and add <code>+35%</code> pull retention while withdrawing (<kbd>Shift</kbd>+<kbd>S</kbd>).
                 </p>
               </div>
             </li>
           </ol>
         </section>
 
-        <!-- Section 7: Complications, 3DRA & Table-Side DynaCT -->
+        <!-- Section 7: Complications, 3D Spin & Table-Side CT Check -->
         <section class="doc-section" id="complications-dynact">
-          <h2><span class="sec-num">7</span> Real-World Complications, 3DRA &amp; Table-Side <em>syngo DynaCT</em></h2>
+          <h2><span class="sec-num">07</span> Complications, 3D Spin &amp; Table-Side CT Check</h2>
           <p>
-            Real thrombectomies demand calm muscle memory when unexpected vascular events occur. NeuroVIST models three authentic
-            intra-procedural challenges — naturally triggered by high-force driving or launched anytime via <strong>Spasm Drill</strong>
-            and <strong>Perf. Drill</strong> inside the <strong>C-Arm &amp; DSA Tools</strong> drawer.
+            TORQ M1 models three authentic intra-procedural hazards — triggered naturally by excessive driving force or
+            rehearsed on demand under <strong>More → Training → Practice an emergency</strong> (<strong>Artery spasm</strong>
+            and <strong>Artery puncture</strong>).
           </p>
 
-          <h3>Ophthalmic Artery Ledge &amp; Mechanical Vasospasm + IA Verapamil</h3>
+          <h3>Ophthalmic Ledge &amp; Artery Spasm + IA Verapamil</h3>
           <p>
-            Advancing an unbridged 6F aspiration catheter around the curved carotid siphon can catch on the <strong>ophthalmic artery
-            ledge</strong> — glide past effortlessly by tracking the <code>3 Micro</code> catheter ahead, rotating the 35° bevel, or anchoring
-            with a deployed stentriever. Aggressive tracking can also provoke focal <strong>mechanical vasospasm</strong> (constricting lumen
-            caliber by up to 50% on DSA, 3D Roadmap, and 3D Twin and surging Poiseuille resistance). Click <strong>Infuse IA Verapamil</strong>
-            on the Guidance Strip to smoothly relax the vessel back to baseline caliber.
+            Pushing an unbridged 6F aspiration catheter around the carotid siphon can snag on the <strong>ophthalmic artery
+            ledge</strong> (glide past by tracking <code>3 Microcatheter</code> ahead, rotating the 35° bevel, or anchoring
+            with a stent retriever). Sustained high force provokes focal <strong>mechanical vasospasm</strong> — narrowing
+            vessel caliber by up to 50% on WebGL2 DSA, 3D Roadmap, and 3D Twin and spiking flow resistance. Click
+            <strong>Give verapamil</strong> on the Guidance bar to relax the artery smoothly back to baseline caliber.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/14-vasospasm-verapamil.png"
-              alt="Intracranial R-MCA M1 mechanical vasospasm showing luminal constriction on biplane polychromatic DSA with amber Infuse IA Verapamil rescue action"
+              alt="TORQ M1 Artery spasm complication showing luminal narrowing in the Right MCA M1 with the Give verapamil rescue action on the Guidance bar"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Mechanical Vasospasm &amp; IA Verapamil Rescue:</strong> Focal <code>R-MCA M1 (−48%)</code> luminal narrowing rendered in WebGL2 DSA with a 1-click <code>Infuse IA Verapamil</code> rescue banner.</span>
+              <span><strong>Artery Spasm &amp; IA Verapamil Rescue:</strong> Focal mechanical vasospasm rendered live in WebGL2 DSA and 3D Twin alongside the 1-click <code>Give verapamil</code> rescue action on the Guidance bar.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3>Vessel Perforation, SAH Contrast Extravasation &amp; Emergency BGC Tamponade</h3>
+          <h3>Artery Puncture, SAH Extravasation &amp; Emergency Balloon Tamponade</h3>
           <p>
-            Sustained excessive tip force or severe M1 traction can rupture the vessel wall, producing a live <strong>pulsatile subarachnoid
-            contrast extravasation cloud</strong> on Fluoro/DSA and 3D Twin alongside authentic <strong>Cushing reflex vitals</strong>
-            (rising <code>ICP</code>, elevated blood pressure, and slowing bradycardic ECG tone). Immediately press <kbd>B</kbd>
-            (or click <strong>Inflate BGC (B)</strong>) to arrest flow and hold continuous balloon tamponade until hemostasis seals the rent.
+            Excessive sustained wall stress or rapid M1 traction can puncture the vessel wall, producing a live
+            <strong>pulsatile subarachnoid contrast extravasation cloud</strong>, a flashing <strong>Bleeding · ICP</strong>
+            alarm chip in the top bar, and authentic <strong>Cushing reflex</strong> physiology (rising ICP, hypertension,
+            slowing bradycardic ECG tone). Immediately press <kbd>B</kbd> (or click <strong>Inflate balloon</strong>) to
+            establish flow arrest and hold tamponade until the rent seals.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/15-perforation-sah-tamponade.png"
-              alt="Intracranial M1 vessel perforation showing pulsatile SAH contrast extravasation plume, Cushing reflex vitals 61 bpm 162/89 and ICP 26 mmHg, and emergency Inflate BGC tamponade CTA"
+              alt="TORQ M1 Artery puncture crisis showing SAH contrast extravasation plume, Bleeding ICP alarm chip in the top header, and Urgent Inflate balloon rescue action"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Perforation Crisis &amp; Cushing Reflex:</strong> Intracranial <code>R-MCA M1</code> SAH contrast extravasation cloud, live Cushing vitals (<code>61 bpm · 162/89 · ICP 26</code>), and emergency <code>Inflate BGC (B)</code> tamponade rescue.</span>
+              <span><strong>Artery Puncture Crisis &amp; Balloon Tamponade:</strong> Pulsatile SAH contrast extravasation cloud, flashing <code>Bleeding · ICP</code> header alarm, and <code>Urgent · Inflate balloon (B)</code> tamponade rescue.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3>In-Room 3DRA Working-Angle Spin &amp; Table-Side <em>syngo DynaCT</em></h3>
+          <h3>3D Spin (3DRA) &amp; Table-Side CT Check for Bleeding (<em>syngo DynaCT</em>)</h3>
           <p>
-            Inside <strong>C-Arm &amp; DSA Tools</strong>, click <strong>3DRA Angle Spin</strong> to run a smooth 200° rotational spin
-            that auto-computes and snaps Plane A to the non-foreshortened <strong>Optimal Working Angle</strong> for the patient's target
-            bifurcation. Click <strong>Table-Side DynaCT</strong> (or <strong>DynaCT Check</strong> in Case Debrief) to reconstruct flat-panel
-            brain-window (<code>W:90 L:40 HU</code>) Axial &amp; Coronal cone-beam CT slices directly from the patient's scan — confirming clean
-            hemorrhage-free parenchyma or revealing bright hyperdense Sylvian-fissure SAH / contrast extravasation.
+            Under <strong>More → Imaging → 3D and CT</strong>, click <strong>3D spin — find the best angle</strong> to sweep
+            Plane A through a 200° rotational angiogram and auto-snap to the non-foreshortened working projection. Click
+            <strong>CT check for bleeding</strong> (also available from the <strong>Results → Export</strong> menu) to
+            reconstruct Axial and Coronal brain-window (<code>W 90 / L 40 HU</code>) flat-panel cone-beam CT slices directly
+            on the table — confirming clean parenchyma or detecting bright hyperdense Sylvian SAH (<code>+150..+430 HU</code>).
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/16-table-side-dynact-sah.png"
-              alt="Table-Side syngo DynaCT Hemorrhage Check modal showing Axial and Coronal brain window CT slices with bright white +430 HU right Sylvian fissure SAH contrast extravasation"
+              alt="TORQ M1 Table-Side CT check for bleeding DynaCT modal showing Axial and Coronal brain window CT slices with hyperdense right Sylvian SAH"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Table-Side <em>syngo DynaCT</em> Hemorrhage Check:</strong> 200° flat-panel cone-beam CT (Brain Window <code>W:90 L:40 HU</code>) detecting hyperdense right Sylvian SAH &amp; contrast extravasation (<code>+430 HU</code>).</span>
+              <span><strong>CT Check for Bleeding (Table-Side <em>DynaCT</em>):</strong> 200° flat-panel cone-beam CT (Brain Window <code>W 90 / L 40 HU</code>) with interactive Axial &amp; Coronal slice scrubbers detecting hyperdense Sylvian SAH / extravasation.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
         </section>
 
-        <!-- Section 8: Control DSA, Cine Replay & syngo iFlow -->
+        <!-- Section 8: Final Angiogram, Replay & Colour Flow Map -->
         <section class="doc-section" id="cine-iflow">
-          <h2><span class="sec-num">8</span> Control DSA, Cine Replay &amp; <em>syngo iFlow</em></h2>
+          <h2><span class="sec-num">08</span> Final Angiogram, Replay &amp; Colour Flow Map</h2>
           <p>
-            After extracting the thrombus into the 6F aspiration catheter or 8F BGC, always perform a final <strong>Control DSA</strong>
-            (<kbd>X</kbd>) to grade angiographic reperfusion (<strong>mTICI 0 → mTICI 3</strong>) and verify normal capillary parenchymal
-            blush and venous drainage.
+            After retrieving the clot and deflating the balloon (<kbd>B</kbd>), press <kbd>X</kbd> to take a
+            <strong>Final angiogram (Control DSA)</strong> confirming <strong>mTICI 3</strong> antegrade reperfusion across
+            every distal cortical branch, capillary parenchymal blush, and dural venous sinus drainage.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/08-control-dsa-mtici3.png"
-              alt="Control DSA confirming complete mTICI 3 arterial reperfusion across all Right MCA M2 through M4 cortical branches"
+              alt="TORQ M1 Control DSA confirming complete mTICI 3 arterial reperfusion across the Right MCA Sylvian branches"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Control DSA (Arterial Phase · mTICI 3):</strong> Complete antegrade recanalization of the entire Right MCA Sylvian candelabra with 100% territory reperfusion.</span>
+              <span><strong>Final Angiogram (Control DSA · mTICI 3):</strong> Complete first-pass recanalization with full antegrade filling of all distal Right MCA cortical branches.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3>DSA Cine Scrubber &amp; Venous Phase Inspection</h3>
+          <h3>Docked Replay Bar &amp; Venous Phase Review</h3>
           <p>
-            Click <strong>Replay DSA (N)</strong> in the toolbar to open the docked <strong>DSA Cine Bar</strong> directly beneath the
-            fluoroscopy monitors. Scrub frame-by-frame across <strong>Mask → Arterial → Capillary → Venous</strong> phases (showing
-            physiological drainage through the superior sagittal sinus, torcula, transverse/sigmoid sinuses, and internal jugular vein),
-            or click <strong>Use Frame as Roadmap</strong> to lock any arterial frame as your roadmap.
+            Click <strong>Replay</strong> in the Actions card header (or <strong>More → Imaging → Replay last angiogram</strong>)
+            to dock the <strong>Replay bar</strong> beneath the monitors. Play, step frame-by-frame, or scrub across
+            <strong>before contrast → arterial → capillary → venous</strong> phases (showing delayed filling of the superior
+            sagittal, transverse, and sigmoid sinuses). Click <strong>Use as roadmap</strong> on any arterial frame to lock it
+            as your live roadmap, or <strong>Back to live</strong> (<kbd>Esc</kbd>) to resume.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/09-control-dsa-venous-cine.png"
-              alt="DSA Cine Review scrubber at frame 34 of 34 showing late cerebral venous sinus opacification including superior sagittal, transverse, and sigmoid sinuses"
+              alt="TORQ M1 docked Replay bar scrubbed into the late venous phase showing cerebral venous sinus opacification"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>DSA Cine Replay (Venous Phase):</strong> Frame-accurate scrubber (<code>F34/34 · 8.8s · VENOUS</code>) showing delayed dural venous sinus filling and cortical washout.</span>
+              <span><strong>Angiogram Replay (Venous Phase):</strong> Docked frame-accurate scrubber inspecting late dural venous sinus drainage and cortical capillary washout.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3><em>syngo iFlow</em> Parametric Color-Coded Perfusion &amp; CCT</h3>
+          <h3>Colour Flow Map (<em>syngo iFlow</em>) &amp; Contrast Arrival Curves</h3>
           <p>
-            Inside the DSA Cine Bar, click <strong>iFlow</strong> to transform the monochrome DSA series into a real-time
-            <strong>color-coded Time-to-Peak (TTP) parametric map</strong> (red/orange = early arterial arrival, yellow/green = capillary
-            parenchymal blush, blue/violet = late venous washout). Click directly on Plane A to reposition <strong>ROI 1 (Proximal ICA)</strong>
-            and <strong>ROI 2 (Distal Venous/MCA)</strong> and inspect the live <strong>Time-Density Curves (TDC)</strong> and
-            <strong>Cerebral Circulation Time (CCT)</strong> card.
+            Inside the Replay bar, toggle <strong>Colour flow map</strong> to compute a real-time
+            <strong>Time-to-Peak (TTP) parametric perfusion map</strong> (warm red/amber = early arterial arrival,
+            green/yellow = capillary blush, blue/violet = late venous washout). Click directly on the frontal X-ray to move
+            <strong>Point 1</strong> (proximal) and <strong>Point 2</strong> (distal) and read the floating
+            <strong>Contrast arrival</strong> dual-ROI Time-Density Curve card and <strong>Delay / Slow</strong> Cerebral
+            Circulation Time (<code>CCT</code>) chip.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/10-iflow-parametric-perfusion.png"
-              alt="Siemens syngo iFlow color-coded TTP parametric perfusion map across both planes with clickable ROI 1 and ROI 2 markers and the syngo iFlow Time-Density Curve showing CCT 4.6 seconds"
+              alt="TORQ M1 Colour flow map syngo iFlow color-coded Time-to-Peak perfusion map across both planes with the floating Contrast arrival dual-ROI curve card"
               loading="lazy"
             />
             <figcaption>
-              <span><strong><em>syngo iFlow</em> Parametric DSA &amp; TDC:</strong> Full arterial-to-venous TTP spectrum with clickable dual ROIs (<code>R1 1.5s</code>, <code>R2 6.1s</code>, <code>CCT 4.6s</code>).</span>
+              <span><strong>Colour Flow Map (<em>syngo iFlow</em>) &amp; Contrast Arrival Card:</strong> Arterial-to-venous TTP colour spectrum with clickable <code>Point 1</code> / <code>Point 2</code> ROIs and live dual-curve CCT readout.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
         </section>
 
-        <!-- Section 9: Blind Exam Mode, Case Debrief & ALARA Skin Dose -->
+        <!-- Section 9: Torq Exam, Results & ALARA Skin Dose -->
         <section class="doc-section" id="exam-debrief">
-          <h2><span class="sec-num">9</span> Fellowship Blind Exam, Debrief &amp; ALARA Skin Dose</h2>
+          <h2><span class="sec-num">09</span> Torq Exam, Results Debrief &amp; ALARA Skin Dose</h2>
           <p>
-            Ready to test true angiographic skill without training wheels? Activate <strong>Fellowship Blind Exam Mode</strong> from Case Prep
-            (<strong>Exam</strong> switch) or via the toolbar <strong>Exam</strong> button.
+            Ready to test pure angiographic judgment without training aids? Select <strong>Exam</strong> in
+            <strong>Torq Cases</strong> or switch <strong>Guidance → Exam</strong> under <strong>More → Training</strong>
+            to enter <strong>Torq Exam</strong>: full-width pure biplane X-rays with the 3D Vascular Twin, phase progress
+            track, Guidance bar, checklist, demo, steering hints, and suction readouts hidden until you click
+            <strong>Finish</strong>.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/11-blind-exam-mode.png"
-              alt="Fellowship Blind Exam Mode displaying pure biplane fluoroscopy with 3D Twin, live guidance, Proctor checklist, Auto Demo, steering hints, and live mTICI hidden"
+              alt="TORQ M1 Torq Exam Blind Exam mode showing pure biplane fluoroscopy with the Exam chip in the top bar and all training aids hidden"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Fellowship Blind Exam Mode:</strong> Pure full-width biplane fluoroscopy — 3D Twin, Guidance Strip, Proctor, Auto Demo, wire steering cues, and live <code>mTICI</code> are locked hidden until Case Debrief.</span>
+              <span><strong>Torq Exam (Blind Exam Mode):</strong> Pure full-width biplane fluoroscopy with the amber <code>Exam</code> badge in the top header — all 3D views, hints, and checklists remain locked off until Results.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3>Case Debrief, Force &amp; Ghost Telemetry, PDF &amp; DICOM-SR Export</h3>
+          <h3>Results Debrief, Force Trace &amp; Portfolio Export</h3>
           <p>
-            Click <strong>View Case Debrief</strong> (or <strong>End Case</strong>) at the end of a procedure to inspect your graded
-            outcome across 7 clinical benchmarks (mTICI reperfusion, First-Pass Effect, Fluoro Time, DAP Radiation Dose, Contrast Volume,
-            Vessel Wall Safety, and Control DSA Confirmation).
+            Click <strong>Finish</strong> in the top bar (or <strong>See results</strong> on the Guidance bar) to open
+            <strong>Results</strong>. Review your plain-language verdict, <code>mTICI</code> reperfusion bar,
+            <code>0–100</code> circular <strong>Score</strong> ring, single <strong>Well done / Next time</strong> coaching
+            takeaway, 5 headline cards (<strong>Attempts</strong>, <strong>Total time</strong>, <strong>X-ray time</strong>,
+            <strong>Contrast</strong>, <strong>Peak force</strong>), and 4 detail tabs:
           </p>
           <ul>
-            <li><strong>Force &amp; Ghost Tab:</strong> Compare your recorded catheter tip force (<code>N</code>) and arterial vessel displacement (<code>mm</code>) timeline directly against the green <strong>Attending Benchmark Band (1.2–6.2 N)</strong>.</li>
-            <li><strong>Export &amp; Portfolio Tools:</strong> Click <strong>Export PDF</strong> to print/save an accredited fellowship case report with embedded Baseline and Control DSA keyframes, <strong>JSON</strong> to download a structured <strong>DICOM-SR</strong> telemetry record, or <strong>Copy Summary</strong> for quick logbook entry.</li>
+            <li><strong>Benchmarks:</strong> All 7 clinical pass/fail criteria (Blood flow restored <code>≥ mTICI 2b</code>, Clot out on the first attempt, X-ray time <code>&lt; 05:00</code>, Dose <code>&lt; 15,000 mGy·cm²</code>, Contrast <code>&lt; 80 mL</code>, Gentle on the artery <code>&lt; 14 N</code> with 0 wall alerts, Final angiogram taken).</li>
+            <li><strong>What happened:</strong> Chronological plain-language log of every clinical event and milestone.</li>
+            <li><strong>Force trace:</strong> Interactive dual timeline plotting <strong>Force at the tip (N)</strong> against the shaded <strong>Expert range (1.2–6.2 N)</strong> band plus <strong>Artery stretch (mm)</strong> — hover any second to inspect exact readings.</li>
+            <li><strong>Export Menu:</strong> Click <strong>Export</strong> in the footer to <strong>Copy summary</strong>, <strong>Save as PDF</strong> (printable report with embedded Baseline and Control DSA keyframes), <strong>Download data (JSON)</strong> (structured DICOM-SR log), or launch a post-case <strong>CT check for bleeding</strong>.</li>
           </ul>
 
           <figure class="shot">
             <img
               src="./screenshots/12-case-debrief-force-ghost.png"
-              alt="Case Debrief modal showing BLIND EXAM badge, mTICI 3 100/100 score, 7 of 7 clinical benchmarks, Force and Ghost timeline chart against the green Attending Band, and Export PDF and JSON buttons"
+              alt="TORQ M1 Results debrief modal showing mTICI 3 verdict, circular score ring, five metric tiles, Force trace tab against the Expert range 1.2 to 6.2 N band, and Export menu"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Case Debrief &amp; Force/Ghost Replay:</strong> Graded <code>mTICI 3</code> Blind Exam scorecard with 7 clinical benchmarks, Force/Shift vs Attending Band graph, and 1-click PDF / DICOM-SR JSON export.</span>
+              <span><strong>Results Debrief &amp; Force Trace:</strong> Graded <code>mTICI 3</code> outcome, circular score ring, 5 key metrics, Force &amp; Artery Stretch trace against the <code>Expert range (1.2–6.2 N)</code>, and Export menu.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3>Cranial Peak Skin-Dose (PSD) ALARA Heatmap</h3>
+          <h3>ALARA Cranial Peak Skin-Dose (PSD) Heatmap</h3>
           <p>
-            Select the <strong>Skin Dose</strong> tab inside Case Debrief to review your biplane cranial entrance radiation distribution
-            (<code>18×9</code> azimuth × elevation grid modeled on Siemens <em>CAREguard</em> / Canon <em>DTS</em>). Separate AP and
-            Lateral hotspots show how collimation and subtle C-arm angle spreading keep Peak Skin Dose safely below the <code>2000 mGy</code>
-            deterministic erythema/epilation threshold.
+            Select the <strong>Skin dose</strong> tab inside <strong>Results</strong> to inspect your <code>18×9</code>
+            cranial entrance radiation heatmap across <code>RAO 135° ↔ LAO 135°</code> and <code>CAUD 45° ↔ CRAN 45°</code>
+            (modeled on Siemens <em>CAREguard</em> / Canon <em>DTS</em>). Separate Frontal and Lateral hotspots show how
+            collimation and subtle angle spreading keep Peak Skin Dose safely below the <code>2,000 mGy</code> deterministic
+            erythema threshold.
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/17-alara-skin-dose-debrief.png"
-              alt="Case Debrief Skin Dose tab showing 18x9 cranial entrance radiation heatmap with distinct Plane A AP and Plane B Lateral hotspots and DynaCT Check button"
+              alt="TORQ M1 Results modal on the Skin dose tab showing the 18x9 ALARA cranial entrance Peak Skin-Dose heatmap and 2,000 mGy limit readout"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>ALARA Cranial Skin-Dose Map:</strong> <code>18×9</code> entrance dose distribution clearly separating Plane A (<code>AP 0°</code>) and Plane B (<code>LAO 83° · 0°</code>) beam footprints alongside a 1-click <code>DynaCT Check</code> button.</span>
+              <span><strong>ALARA Skin-Dose Heatmap:</strong> <code>18×9</code> cranial entrance dose distribution highlighting separate Plane A and Plane B beam footprints, Peak Skin Dose (<code>mGy</code>), and angle-spreading guidance.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
         </section>
 
-        <!-- Section 10: Controls & DIY USB Hardware Rig -->
+        <!-- Section 10: Settings, Themes, Shortcuts & Torq Bench -->
         <section class="doc-section" id="controls-hardware">
-          <h2><span class="sec-num">10</span> Complete Shortcuts &amp; DIY USB Hardware Rig</h2>
+          <h2><span class="sec-num">10</span> Settings, Themes, Shortcuts &amp; Torq Bench USB-C Rig</h2>
           <p>
-            Press <kbd>?</kbd> or click <strong>Controls</strong> in the top bar anytime to open the zero-scroll reference card, inspect
-            live physics/GPU acceleration status (<strong>WASM 1D + 3D Micro-CFD</strong> and <strong>GPU WebGL2 Polychromatic</strong>),
-            or pair an optional low-cost USB catheter training rig over Chrome/Edge WebSerial.
+            Open <strong>More (<kbd>M</kbd>) → Settings</strong> during any procedure (or the <strong>Settings</strong> menu
+            in the <strong>Torq Cases</strong> header) to switch themes live without resetting your case, enable
+            <strong>Precision controls</strong>, check WASM/WebGL2 acceleration, or pair a <strong>Torq Bench</strong> USB-C
+            catheter rig. Press <kbd>?</kbd> or <kbd>H</kbd> anywhere to open the 3-tab <strong>Controls</strong> dialog
+            (<strong>Essentials · All shortcuts · Glossary</strong>).
           </p>
 
           <figure class="shot">
             <img
               src="./screenshots/13-controls-hardware-rig.png"
-              alt="Controls and Clinical Workflow Guide modal showing complete keyboard and mouse shortcut grid, Solumbra and ADAPT summaries, WASM and WebGL2 engine status, and Connect USB Rig button"
+              alt="TORQ M1 More Settings panel showing the two-option Theme switcher Vulcanite and Glacier vs Wetzlar Red, Preferences, Help shortcuts, and Torq Bench USB rig connection"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Controls &amp; Hardware Guide:</strong> Complete keyboard/mouse map, dual-technique clinical cheat sheet, live WASM/GPU engine readout, and 1-click WebSerial DIY USB Rig pairing.</span>
+              <span><strong>Settings, Themes &amp; Torq Bench:</strong> Live 2-option <code>TORQ M1</code> theme switcher (<code>Vulcanite &amp; Glacier</code> / <code>Wetzlar Red</code>), Sound &amp; Precision controls toggles, Controls/Shortcuts access, and <code>Torq Bench (USB rig)</code> pairing.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
 
-          <h3>Keyboard &amp; Mouse Quick Reference</h3>
+          <h3>Two Calibrated In-App Themes (Settings)</h3>
+          <div class="card-grid">
+            <div class="card">
+              <div class="swatch-row" aria-hidden="true">
+                <span class="swatch" style="background: #121316;"></span>
+                <span class="swatch" style="background: #eef3f6;"></span>
+                <span class="swatch" style="background: #5bb6df;"></span>
+              </div>
+              <div class="card-kicker">Default Console Theme</div>
+              <h4>Vulcanite &amp; Glacier</h4>
+              <p>
+                Deep Vulcanite chassis (<code>#121316</code>), crisp Ice Highlight ink (<code>#eef3f6</code>), and Glacier
+                Blue calibration dot (<code>#5bb6df</code>) paired with Barlow DIN typography and IBM Plex Mono readouts.
+              </p>
+            </div>
+            <div class="card">
+              <div class="swatch-row" aria-hidden="true">
+                <span class="swatch" style="background: #121316;"></span>
+                <span class="swatch" style="background: #f5f6f7;"></span>
+                <span class="swatch" style="background: #c81e1e;"></span>
+              </div>
+              <div class="card-kicker">Alternate Console Theme</div>
+              <h4>Wetzlar Red</h4>
+              <p>
+                Vulcanite chassis (<code>#121316</code>), Aluminum White ink (<code>#f5f6f7</code>), and classic Wetzlar Red
+                calibration dot (<code>#c81e1e</code>) — razor-sharp German precision optical-instrument styling.
+              </p>
+            </div>
+          </div>
+
+          <h3>Complete Keyboard &amp; Mouse Reference</h3>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th style="width: 210px;">Input</th>
+                  <th style="width: 220px;">Input</th>
                   <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
                   <td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> <kbd>5</kbd></td>
-                  <td>Select active device: <code>1</code> 8F BGC · <code>2</code> 6F Aspiration · <code>3</code> Microcatheter · <code>4</code> 0.014″ Wire · <code>5</code> Stentriever</td>
+                  <td>Pick active device: <code>1</code> Balloon guide (8F BGC) · <code>2</code> Aspiration (6F) · <code>3</code> Microcatheter (0.021″) · <code>4</code> Wire (0.014″) · <code>5</code> Stent retriever</td>
                 </tr>
                 <tr>
                   <td><kbd>W</kbd> / <kbd>S</kbd> or <kbd>↑</kbd> / <kbd>↓</kbd></td>
-                  <td>Advance / retract active device (hold <kbd>Shift</kbd> for slow precision micro-advance)</td>
+                  <td>Advance / retract active device (hold <kbd>Shift</kbd> for slow precision fine control)</td>
                 </tr>
                 <tr>
                   <td><kbd>A</kbd> / <kbd>D</kbd> or <kbd>←</kbd> / <kbd>→</kbd></td>
-                  <td>Tap for ±15° turn or hold to smoothly rotate wire J-tip (<code>4</code>) or 6F 35° aspiration bevel (<code>2</code>)</td>
+                  <td>Tap for ±15° turn or hold to spin the wire J-tip (<code>4</code>) or 6F 35° aspiration bevel (<code>2</code>)</td>
                 </tr>
                 <tr>
                   <td><kbd>Space</kbd> (hold)</td>
-                  <td>Live Fluoroscopy foot pedal (release for Last Image Hold — LIH)</td>
+                  <td>Manual live X-ray foot pedal (also engages automatically while moving a device; release for Last Image Hold)</td>
                 </tr>
                 <tr>
                   <td><kbd>C</kbd> (hold)</td>
-                  <td>Inject iodine contrast through the selected catheter lumen</td>
+                  <td>Inject a short contrast puff through the selected catheter lumen</td>
                 </tr>
                 <tr>
-                  <td><kbd>X</kbd></td>
-                  <td>Trigger full timed DSA cine acquisition</td>
-                </tr>
-                <tr>
-                  <td><kbd>R</kbd></td>
-                  <td>Toggle / capture live Angle-Tracking <strong>3D Roadmap</strong></td>
+                  <td><kbd>X</kbd> · <kbd>R</kbd></td>
+                  <td><kbd>X</kbd>: Run timed DSA <strong>Angiogram</strong> · <kbd>R</kbd>: Capture / toggle angle-tracking <strong>Roadmap</strong></td>
                 </tr>
                 <tr>
                   <td><kbd>B</kbd></td>
-                  <td>Inflate / deflate 8F Balloon Guide Catheter (flow arrest)</td>
+                  <td>Inflate / deflate 8F Balloon Guide Catheter (proximal flow arrest)</td>
                 </tr>
                 <tr>
                   <td><kbd>V</kbd> &amp; <kbd>Shift</kbd>+<kbd>V</kbd></td>
-                  <td><kbd>V</kbd>: Toggle Vacuum Aspiration ON/OFF · <kbd>Shift</kbd>+<kbd>V</kbd>: Switch Static vs <strong>Cyclic 2 Hz</strong></td>
+                  <td><kbd>V</kbd>: Toggle <strong>Suction</strong> ON/OFF · <kbd>Shift</kbd>+<kbd>V</kbd>: Switch static vs <strong>Pulsed 2 Hz</strong> suction</td>
                 </tr>
                 <tr>
                   <td><kbd>U</kbd> &amp; <kbd>Shift</kbd>+<kbd>U</kbd></td>
-                  <td><kbd>U</kbd>: Deploy / resheathe Solitaire X Stentriever · <kbd>Shift</kbd>+<kbd>U</kbd>: Toggle <strong>Push-and-Fluff (+35%)</strong></td>
+                  <td><kbd>U</kbd>: Deploy / resheath stent retriever · <kbd>Shift</kbd>+<kbd>U</kbd>: Toggle <strong>Firm grip</strong> (Push-and-Fluff <code>+35%</code>)</td>
                 </tr>
                 <tr>
                   <td><kbd>P</kbd></td>
-                  <td>Start / pause live clinical Auto Demo</td>
+                  <td>Start / stop <strong>Torq Kiosk</strong> autonomous clinical demo (press any movement key to take over)</td>
                 </tr>
                 <tr>
-                  <td><strong>Mouse on Fluoro Pane</strong></td>
-                  <td>Drag: rotate C-arm LAO/CRAN · <kbd>Shift</kbd>+Drag: pan detector · Scroll wheel: zoom FOV · Double-click: reset view</td>
+                  <td><kbd>M</kbd> · <kbd>?</kbd> / <kbd>H</kbd> · <kbd>Esc</kbd></td>
+                  <td><kbd>M</kbd>: Toggle <strong>More</strong> drawer · <kbd>?</kbd> or <kbd>H</kbd>: Open <strong>Controls</strong> dialog · <kbd>Esc</kbd>: Close open drawer, modal, or replay</td>
                 </tr>
                 <tr>
-                  <td><kbd>?</kbd> or <kbd>H</kbd></td>
-                  <td>Open / close Controls &amp; Clinical Workflow Guide</td>
+                  <td><strong>Mouse on X-Ray</strong></td>
+                  <td>Drag: tilt X-ray arm (LAO/RAO &amp; CRAN/CAUD) · <kbd>Shift</kbd>+Drag: move table (pan) · Scroll: zoom FOV · Double-click: recentre</td>
+                </tr>
+                <tr>
+                  <td><strong>Mouse on 3D View</strong></td>
+                  <td>Drag: orbit 3D Vascular Twin · Scroll: zoom in/out</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
-          <h3>Connecting a Low-Cost DIY USB Hardware Rig (WebSerial)</h3>
+          <h3>Torq Bench — Low-Cost USB-C Catheter Rig (WebSerial)</h3>
           <p>
-            NeuroVIST includes built-in <strong>Chrome / Edge WebSerial</strong> support (<code>115200 baud</code>) for low-cost
-            desktop catheter-insertion rigs (e.g., ESP32 + optical mouse sensor + rotary encoder + foot pedal switch). Open
-            <strong>Controls</strong> (<kbd>?</kbd>) and click <strong>Connect USB Rig</strong> to stream real-time push/pull mm,
-            torque degrees, foot-pedal fluoroscopy, contrast syringe pressure, and device channel selection directly into the simulator.
+            <strong>Torq Bench</strong> integrates native <strong>Chrome / Edge WebSerial</strong> support
+            (<code>115200 baud</code>) for low-cost desktop catheter training rigs (e.g., ESP32 / RP2040 + optical tracking
+            sensor + rotary torque encoder + foot-pedal switch over USB-C). Open <strong>More (<kbd>M</kbd>) → Settings →
+            Torq Bench (USB rig)</strong> and click <strong>Connect</strong> to stream real-time push/pull millimeters,
+            torque degrees, contrast syringe puffs, foot-pedal fluoroscopy, and device action switches directly into the
+            60 fps physics loop.
           </p>
         </section>
 
@@ -1533,26 +1753,29 @@
           <div class="card-grid">
             <div class="card">
               <div class="card-kicker">Vessel Safety</div>
-              <h4>Watch Perforator Stretch</h4>
+              <h4>Guard Against Perforator Stretch</h4>
               <p>
-                Retracting too fast across the M1 segment straightens the carotid siphon and stretches lenticulostriate perforators.
-                Keep <strong>Vessel Shift</strong> below <code>4.0 mm</code> and withdrawal speed under <code>10 mm/s</code>.
+                Retracting too fast across the M1 segment straightens the carotid siphon and stretches lenticulostriate
+                perforators. Hold <kbd>Shift</kbd>+<kbd>S</kbd> to keep withdrawal speed under <code>10 mm/s</code> and
+                <strong>Artery stretch</strong> below <code>4.0 mm</code>.
               </p>
             </div>
             <div class="card">
               <div class="card-kicker">Firm Thrombus</div>
-              <h4>Stuck at 6F Rim? Use Cyclic 2 Hz</h4>
+              <h4>Clot Stuck at 6F Tip? Engage Pulsed 2 Hz</h4>
               <p>
-                Firm/calcified clots intentionally stall at ~42% ingestion under Static vacuum. Press <kbd>Shift</kbd>+<kbd>V</kbd>
-                (or click <strong>Switch to Cyclic 2Hz</strong>) and verify your 35° bevel alignment is <code>≥ 80%</code>.
+                Firm / calcified fibrin clots intentionally stall at ~42% ingestion under Static vacuum. Align the 35° bevel
+                to <strong>Aligned</strong> (<code>≥ 80%</code>) and press <kbd>Shift</kbd>+<kbd>V</kbd> for
+                <strong>Pulsed 2 Hz</strong> suction.
               </p>
             </div>
             <div class="card">
-              <div class="card-kicker">Browser Performance</div>
-              <h4>Enable Hardware WebGL2</h4>
+              <div class="card-kicker">Hardware Acceleration</div>
+              <h4>Verify WASM &amp; WebGL2 Status</h4>
               <p>
-                NeuroVIST runs best in desktop Chrome, Edge, Firefox, or Safari with hardware acceleration enabled. Check
-                <kbd>?</kbd> → <em>System &amp; Hardware</em> to confirm <code>GPU (WebGL2 Polychromatic)</code> and <code>WASM</code> are active.
+                TORQ M1 runs best in desktop Chrome, Edge, Firefox, or Safari with hardware WebGL2 enabled. Check
+                <strong>More → Settings</strong> (bottom status lines) to confirm <em>Physics engine: accelerated</em> and
+                <em>X-ray engine: graphics card</em>.
               </p>
             </div>
           </div>
@@ -1560,15 +1783,16 @@
           <div class="callout">
             <div class="callout-title">Educational &amp; Research Notice</div>
             <p>
-              NeuroVIST is a physics-based educational and training simulator and is not a certified medical device. Real anonymized
-              CTA and MRA patient cases are derived from the <strong>TopCoW 2024 Benchmark</strong> (University Hospital Zurich,
-              licensed under CC-BY-NC-SA 4.0).
+              TORQ M1 (<em>Torq Instruments</em>) is a physics-based educational, research, and surgical-training simulator
+              and is not a certified clinical medical device. Real anonymized CTA and 3T TOF-MRA scans are derived from the
+              <strong>TopCoW 2024 Benchmark</strong> (University Hospital Zurich, licensed under
+              <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener noreferrer">CC-BY-NC-SA 4.0</a>).
             </p>
           </div>
 
           <footer class="doc-footer">
-            <span>NeuroVIST v9 · Vascular Twin &amp; Mechanical Thrombectomy Simulator</span>
-            <span><a href="../">Launch Live App →</a> · <a href="#overview">Back to top ↑</a></span>
+            <span>TORQ M1 · Torq Instruments — Quiet hands. Clear vessels.</span>
+            <span><a href="../">Launch TORQ M1 →</a> · <a href="#overview">Back to top ↑</a></span>
           </footer>
         </section>
       </main>
@@ -1583,17 +1807,38 @@
 
     <script>
       (function () {
-        // Theme toggle (persisted)
+        // Theme toggle (default: Vulcanite & Glacier dark; toggle: Silver-Chrome light)
         const html = document.documentElement;
         const themeBtn = document.getElementById('themeToggle');
-        const savedTheme = localStorage.getItem('neurovist-docs-theme');
-        if (savedTheme === 'dark' || savedTheme === 'light') {
-          html.setAttribute('data-theme', savedTheme);
+        const themeMeta = document.querySelector('meta[name="theme-color"]');
+        const STORAGE_KEY = 'torq-m1-docs-theme';
+
+        function syncThemeUi(mode) {
+          html.setAttribute('data-theme', mode);
+          if (themeBtn) {
+            themeBtn.textContent = mode === 'dark' ? '◐ Silver-Chrome' : '◐ Vulcanite';
+          }
+          if (themeMeta) {
+            themeMeta.setAttribute('content', mode === 'dark' ? '#121316' : '#e6e7e9');
+          }
         }
+
+        let savedTheme = null;
+        try {
+          savedTheme = localStorage.getItem(STORAGE_KEY);
+        } catch (err) {
+          savedTheme = null;
+        }
+        syncThemeUi(savedTheme === 'light' ? 'light' : 'dark');
+
         themeBtn.addEventListener('click', () => {
           const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-          html.setAttribute('data-theme', next);
-          localStorage.setItem('neurovist-docs-theme', next);
+          syncThemeUi(next);
+          try {
+            localStorage.setItem(STORAGE_KEY, next);
+          } catch (err) {
+            // Ignore storage errors in restricted browsing contexts
+          }
         });
 
         // Mobile sidebar drawer
@@ -1614,9 +1859,10 @@
           const q = navSearch.value.trim().toLowerCase();
           navSearchClear.classList.toggle('visible', q.length > 0);
           navLinks.forEach((link) => {
-            const targetId = link.getAttribute('href')?.slice(1);
+            const href = link.getAttribute('href');
+            const targetId = href ? href.slice(1) : '';
             const sec = targetId ? document.getElementById(targetId) : null;
-            const hay = (link.textContent + ' ' + (sec ? sec.textContent.slice(0, 600) : '')).toLowerCase();
+            const hay = (link.textContent + ' ' + (sec ? sec.textContent.slice(0, 900) : '')).toLowerCase();
             link.classList.toggle('hidden', q.length > 0 && !hay.includes(q));
           });
         }
@@ -1629,7 +1875,10 @@
 
         // Active section scrollspy
         const sections = navLinks
-          .map((link) => document.getElementById(link.getAttribute('href').slice(1)))
+          .map((link) => {
+            const href = link.getAttribute('href');
+            return href ? document.getElementById(href.slice(1)) : null;
+          })
           .filter(Boolean);
         const observer = new IntersectionObserver(
           (entries) => {
@@ -1640,7 +1889,7 @@
               }
             });
           },
-          { rootMargin: '-20% 0px -65% 0px' }
+          { rootMargin: '-18% 0px -68% 0px' }
         );
         sections.forEach((s) => observer.observe(s));
 
@@ -1659,7 +1908,8 @@
           img.addEventListener('click', () => {
             lightboxImg.src = img.src;
             lightboxImg.alt = img.alt;
-            const figcap = img.closest('figure')?.querySelector('figcaption span');
+            const fig = img.closest('figure');
+            const figcap = fig ? fig.querySelector('figcaption span') : null;
             lightboxCaption.textContent = figcap ? figcap.textContent : img.alt;
             lightbox.classList.add('open');
           });

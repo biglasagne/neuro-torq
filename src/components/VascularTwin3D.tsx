@@ -30,7 +30,7 @@ export interface VascularTwin3DProps {
 }
 
 // ============================================================================
-// Palette ("Graphite & Mint")
+// Palette (TORQ M1 — Vulcanite & Glacier)
 //
 // One place for every colour the 3D view draws, so the scene, the devices in the
 // dock and the legend dots can never drift apart.
@@ -53,7 +53,7 @@ const CHROME = {
   ghostLines: 0x8c8c85,
   ghostNose: 0xa8a8a1,
   ghostNeck: 0x6e6e68,
-  accent: 0x6ee7c5,
+  accent: 0x5bb6df,
   beamFrontal: 0x7cb8f2,
   beamLateral: 0xb59cff,
 } as const;

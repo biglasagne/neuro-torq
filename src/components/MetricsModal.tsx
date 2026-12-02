@@ -32,6 +32,7 @@ import {
 } from '../engine/procedureRecorder';
 import { createInitialSkinDoseMap } from '../engine/skinDoseTracker';
 import { GLOSSARY, MTICI_META, caseDisplayName, formatClock } from '../data/glossary';
+import { useBrand } from '../state/brand';
 import { Button, Chip, Dialog, Segmented, cx, type ChipTone } from './ui';
 import { DynaCtModal } from './DynaCtModal';
 
@@ -51,17 +52,17 @@ export interface MetricsModalProps {
 
 type DetailTab = 'benchmarks' | 'events' | 'force' | 'skin';
 
-/* Token hex values, for SVG attributes only (see the design spec). */
+/* Live CSS token colours, for SVG attributes so charts follow the active brand theme. */
 const HEX = {
-  surface1: '#171716',
-  line: '#2e2e2b',
-  ink1: '#eeeeea',
-  ink2: '#a8a8a1',
-  ink3: '#8c8c85',
-  accent: '#6ee7c5',
-  warn: '#f5b544',
-  danger: '#ff7a6b',
-  info: '#7cb8f2',
+  surface1: 'rgb(var(--c-surface-1))',
+  line: 'rgb(var(--c-line))',
+  ink1: 'rgb(var(--c-ink-1))',
+  ink2: 'rgb(var(--c-ink-2))',
+  ink3: 'rgb(var(--c-ink-3))',
+  accent: 'rgb(var(--c-accent))',
+  warn: 'rgb(var(--c-warn))',
+  danger: 'rgb(var(--c-danger))',
+  info: 'rgb(var(--c-info))',
 } as const;
 
 /* -------------------------------------------------------------------------- */
@@ -798,6 +799,7 @@ export const MetricsModal: React.FC<MetricsModalProps> = ({
   onNextCase,
   onBackToStudio,
 }) => {
+  const [brand] = useBrand();
   const breakdown = useMemo(() => computeProficiencyBreakdown(metrics), [metrics]);
   const [tab, setTab] = useState<DetailTab>('benchmarks');
   const [copied, setCopied] = useState(false);
@@ -878,7 +880,7 @@ export const MetricsModal: React.FC<MetricsModalProps> = ({
 
   const handleCopySummary = async () => {
     const lines = [
-      'NeuroVIST results',
+      `${brand.productName} results · ${brand.companyName}`,
       `Case: ${caseName} (${clinicalCase.patientAge} ${clinicalCase.patientSex}, NIHSS ${clinicalCase.nihss})${safeReport.examModeUsed ? ' [exam mode]' : ''}`,
       `Result: ${outcome.plain} — mTICI ${metrics.mticiGrade} (${outcome.clinical}, ${reperfusion}%)`,
       `Attempts: ${metrics.passesAttempted} | Final angiogram: ${metrics.controlDsaPerformed ? 'taken' : 'not taken'}`,

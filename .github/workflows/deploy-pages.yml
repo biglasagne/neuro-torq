@@ -1,4 +1,4 @@
-name: Deploy NeuroVIST to GitHub Pages
+name: Deploy TORQ M1 to GitHub Pages
 
 on:
   push:

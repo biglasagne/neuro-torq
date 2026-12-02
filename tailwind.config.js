@@ -6,8 +6,8 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Geist Variable', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
-        mono: ['Geist Mono Variable', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+        sans: ['var(--font-sans)', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
+        mono: ['var(--font-mono)', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
       fontSize: {
         // Type scale: 11 (mono overlays on image wells only) · 12 · 13 · 14 · 16 · 20 · 28
@@ -21,7 +21,7 @@ export default {
         40: ['40px', '44px'],
       },
       colors: {
-        // "Graphite & Mint" — see src/index.css for the token values
+        // Brand-driven semantic tokens — see src/index.css & src/state/brand.ts
         canvas: token('canvas'),
         surface: {
           1: token('surface-1'),
@@ -49,8 +49,8 @@ export default {
         info: token('info'),
       },
       borderRadius: {
-        control: '8px',
-        panel: '12px',
+        control: 'var(--radius-control)',
+        panel: 'var(--radius-panel)',
       },
     },
   },

@@ -22,7 +22,9 @@ import {
 import type { CArmAngles, ClinicalCase, ProctorStep, SimulationState } from '../types/simulation';
 import type { MoreTab, SuiteLayout, SystemInfo, UsbRigInfo } from './procedureTypes';
 import { DEVICE_META, STEP_TITLES, STEP_WHY } from '../data/glossary';
+import { useBrand } from '../state/brand';
 import {
+  BrandPickerList,
   Button,
   Chip,
   IconButton,
@@ -95,7 +97,7 @@ const TABS: ReadonlyArray<{ value: MoreTab; label: string; title: string }> = [
   { value: 'view', label: 'View', title: 'Screens, X-ray angle and overlays' },
   { value: 'imaging', label: 'Imaging', title: 'Replay, contrast, 3D spin, CT check and dose' },
   { value: 'training', label: 'Training', title: 'Guidance, demo, checklist and emergencies' },
-  { value: 'settings', label: 'Settings', title: 'Sound, precision controls and help' },
+  { value: 'settings', label: 'Settings', title: 'Theme, sound, precision controls and help' },
 ];
 
 const LAYOUTS: ReadonlyArray<{ value: SuiteLayout; label: string; title: string }> = [
@@ -333,6 +335,7 @@ export const MorePanel: React.FC<MorePanelProps> = ({
   systemInfo,
 }) => {
   const [selectedPlane, setSelectedPlane] = useState<'A' | 'B'>('A');
+  const [brand] = useBrand();
   const [confirmReset, setConfirmReset] = useState(false);
   const confirmTimerRef = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -947,6 +950,11 @@ export const MorePanel: React.FC<MorePanelProps> = ({
 
   const settingsTab = (
     <>
+      <Section title="TORQ M1 theme" right={brand.fontSummary}>
+        <BrandPickerList />
+        <Note>Switch console finish live without resetting your case.</Note>
+      </Section>
+
       <Section title="Preferences" tight>
         <SwitchRow
           label="Sound"
@@ -983,7 +991,7 @@ export const MorePanel: React.FC<MorePanelProps> = ({
       </Section>
 
       {usbRig && usbRig.supported ? (
-        <Section title="USB training rig">
+        <Section title={`${brand.modules.bench} (USB rig)`}>
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2">
               <Chip
