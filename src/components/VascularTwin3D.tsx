@@ -1813,69 +1813,6 @@ function buildDeviceTubeGeometry(
 }
 
 /**
- * Build a smooth 12-sided tapered platinum-gold J-tip tube along `pts` (from `wire.jTipPoints`),
- * smoothly tapering from `baseRadiusMm` at the wire junction down to `tipRadiusMm` at the atraumatic tip.
- */
-function buildTaperedJTipGeometry(
-  pts: Vec3[],
-  baseRadiusMm = 0.36,
-  tipRadiusMm = 0.24,
-  radialSegments = 12
-): THREE.BufferGeometry | null {
-  if (pts.length < 2) return null;
-  const vecs: THREE.Vector3[] = [];
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i];
-    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) continue;
-    const v = lpsToThree(p);
-    if (vecs.length === 0 || vecs[vecs.length - 1].distanceToSquared(v) > 0.0025) {
-      vecs.push(v);
-    }
-  }
-  if (vecs.length < 2) return null;
-  const curve = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.3);
-  const tubularSegs = 18;
-  const frames = curve.computeFrenetFrames(tubularSegs, false);
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const indices: number[] = [];
-  const pt = new THREE.Vector3();
-
-  for (let i = 0; i <= tubularSegs; i++) {
-    const u = i / tubularSegs;
-    curve.getPointAt(u, pt);
-    const N = frames.normals[i];
-    const B = frames.binormals[i];
-    const rad = baseRadiusMm + (tipRadiusMm - baseRadiusMm) * (u * u);
-    for (let s = 0; s < radialSegments; s++) {
-      const a = (s / radialSegments) * Math.PI * 2;
-      const ca = Math.cos(a);
-      const sa = Math.sin(a);
-      const nx = N.x * ca + B.x * sa;
-      const ny = N.y * ca + B.y * sa;
-      const nz = N.z * ca + B.z * sa;
-      positions.push(pt.x + nx * rad, pt.y + ny * rad, pt.z + nz * rad);
-      normals.push(nx, ny, nz);
-    }
-  }
-
-  for (let i = 0; i < tubularSegs; i++) {
-    const b0 = i * radialSegments;
-    const b1 = (i + 1) * radialSegments;
-    for (let s = 0; s < radialSegments; s++) {
-      const sNext = (s + 1) % radialSegments;
-      indices.push(b0 + s, b0 + sNext, b1 + s, b0 + sNext, b1 + sNext, b1 + s);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setIndex(indices);
-  return geo;
-}
-
-/**
  * Build an open 35° obliquely beveled distal platinum cuff for the 6F SOFIA Plus aspiration catheter.
  * Local +Y = catheter axis (distal tip direction), +X = bevel leading edge (rotated by torqueDeg).
  */
@@ -2853,8 +2790,6 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
     const raycaster = new THREE.Raycaster();
     const pointerNDC = new THREE.Vector2();
     let dragMode: 'none' | 'orbit' | 'pan' = 'none';
-    let downX = 0;
-    let downY = 0;
     let lastX = 0;
     let lastY = 0;
     let movedPx = 0;
@@ -2863,8 +2798,6 @@ export const VascularTwin3D: React.FC<VascularTwin3DProps> = ({
 
     const onPointerDown = (e: PointerEvent) => {
       dom.setPointerCapture(e.pointerId);
-      downX = e.clientX;
-      downY = e.clientY;
       lastX = e.clientX;
       lastY = e.clientY;
       movedPx = 0;

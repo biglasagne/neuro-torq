@@ -44,15 +44,15 @@ const SliceCanvas: React.FC<{
         <div className="nv-hud nv-hud-dim absolute right-3 top-2.5">{Math.round(sliceFrac * 100)}%</div>
       </div>
       <SliderRow
-        label={`Slice · ${planeHint}`}
+        label={planeHint}
         valueLabel={
           image.sahDetected ? (
-            <span className="inline-flex items-center gap-1.5 text-danger">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-danger">
               <TriangleAlert className="h-3.5 w-3.5" />
               Bleeding · +{Math.round(image.peakHyperdensityHu)} HU
             </span>
           ) : (
-            <span className="font-normal text-ink-3" title="Brightest point in this slice, in Hounsfield units">
+            <span className="whitespace-nowrap font-normal text-ink-3" title="Brightest point in this slice, in Hounsfield units">
               Brightest +{Math.round(image.peakHyperdensityHu)} HU
             </span>
           )
@@ -239,14 +239,14 @@ export const DynaCtModal: React.FC<DynaCtModalProps> = ({
           <SliceCanvas
             image={axialImg}
             planeTitle="Axial"
-            planeHint="seen from above"
+            planeHint="Seen from above"
             sliceFrac={axialFrac}
             onChangeSlice={setAxialFrac}
           />
           <SliceCanvas
             image={coronalImg}
             planeTitle="Coronal"
-            planeHint="seen from the front"
+            planeHint="Seen from the front"
             sliceFrac={coronalFrac}
             onChangeSlice={setCoronalFrac}
           />

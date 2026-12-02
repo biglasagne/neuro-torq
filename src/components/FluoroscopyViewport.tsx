@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, RotateCcw } from 'lucide-react';
 import { Button, RichHint, cx } from './ui';
 import { DEVICE_META } from '../data/glossary';
+import { branchHintFor, routeToClotNames } from '../engine/coach';
 import type {
   CArmAngles,
   ClinicalCase,
@@ -178,8 +179,6 @@ const ROI_2_COLOR = '#7cb8f2';
 /** Teaching overlay: arteries that are flowing / blocked beyond the clot (r, g, b). */
 const OVERLAY_FLOWING_RGB = '124, 184, 242';
 const OVERLAY_BLOCKED_RGB = '140, 140, 133';
-/** Alignment at which the wire tip counts as aimed at the branch (same as the dock). */
-const BRANCH_ALIGNED_SCORE = 0.45;
 
 function fillPlate(
   ctx: CanvasRenderingContext2D,
@@ -2641,13 +2640,15 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
         }
 
         // Automatic peak-arterial Baseline / Control DSA keyframe JPEG capture for Printable Report
+        // (A first, early frame is kept as well: the demo saves its roadmap after 1.5 s, which
+        // ends the run before the peak frame. The peak frame replaces it when the run gets there.)
         if (
           onDsaKeyframeCapturedRef.current &&
-          elapsed >= 1.75 &&
+          elapsed >= 1.2 &&
           elapsed <= 2.75
         ) {
           const kind: 'baseline' | 'control' = clot.status === 'extracted' ? 'control' : 'baseline';
-          const tag = `${cineRunIdRef.current}|${kind}`;
+          const tag = `${cineRunIdRef.current}|${kind}|${elapsed >= 1.75 ? 'peak' : 'early'}`;
           if (capturedKeyframeTagRef.current !== tag) {
             capturedKeyframeTagRef.current = tag;
             try {
@@ -2864,7 +2865,12 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
   ]);
 
   const activeDeviceMeta = DEVICE_META[simState.coaxial.activeDevice];
-  const bif = simState.coaxial.upcomingBifurcation;
+  // The branch that leads to the clot: the same one the dock and the guidance bar name
+  const routeToClot = useMemo(
+    () => routeToClotNames(clinicalCase.graph, simState.thrombus.anchorNodeId),
+    [clinicalCase.graph, simState.thrombus.anchorNodeId]
+  );
+  const steerHint = branchHintFor(routeToClot, simState.coaxial.upcomingBifurcation);
   const shiftMm = simState.deformation?.maxShiftMm ?? 0;
   const patientTag = clinicalCase.volume.isRealScan
     ? `${clinicalCase.volume.modality} · ${clinicalCase.volume.patientLabel}`
@@ -2902,8 +2908,11 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
   const showRoadmapHint =
     !replayFrameInfo && simState.fluoroMode === 'roadmap' && !simState.contrast.roadmapCaptured;
   const showSteerHint =
-    !replayFrameInfo && !simState.examMode && Boolean(bif) && simState.coaxial.activeDevice === 'microwire';
-  const branchAligned = Boolean(bif && bif.alignmentScore > BRANCH_ALIGNED_SCORE);
+    !replayFrameInfo &&
+    !simState.examMode &&
+    steerHint?.kind === 'aim' &&
+    simState.coaxial.activeDevice === 'microwire';
+  const branchAligned = steerHint?.aligned === true;
   // In guided mode the coach bar under the monitors owns alerts; on the image they show in exam mode only
   const examWarning = simState.examMode ? activeWarning : null;
 
@@ -3058,18 +3067,18 @@ export const FluoroscopyViewport: React.FC<FluoroscopyViewportProps> = ({
             </div>
           )}
 
-          {showSteerHint && bif && (
+          {showSteerHint && steerHint && (
             <div className={pill}>
               {branchAligned ? (
                 <>
                   <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-accent" />
                   <span className="shrink-0 font-medium text-accent">Aligned</span>
-                  <span className="min-w-0 truncate text-ink-2">with {bif.selectedBranchName}</span>
+                  <span className="min-w-0 truncate text-ink-2">with {steerHint.branch}</span>
                 </>
               ) : (
                 <>
                   <RichHint className="shrink-0" text="Branch ahead — tap [A] [D] to aim for" />
-                  <span className="min-w-0 truncate font-medium">{bif.selectedBranchName}</span>
+                  <span className="min-w-0 truncate font-medium">{steerHint.branch}</span>
                 </>
               )}
             </div>

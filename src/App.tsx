@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ClinicalCase, ProcedureReportData, SimulationState } from './types/simulation';
 import { getBuiltInCases } from './data/cases';
 import { createInitialSimulationState } from './engine/metricsEngine';
@@ -87,6 +87,8 @@ export default function App() {
   const userPickedCaseRef = useRef(false);
 
   const [stage, setStage] = useState<AppStage>('studio');
+  const stageRef = useRef(stage);
+  stageRef.current = stage;
   const [activeCase, setActiveCase] = useState<ClinicalCase>(() => builtInCases[0]);
   const [simState, setSimState] = useState<SimulationState>(() =>
     createInitialSimulationState(builtInCases[0])
@@ -327,7 +329,8 @@ export default function App() {
       .then((loaded) => {
         if (cancelled) return;
         setRealCases((prev) => ({ ...prev, [startupId]: loaded }));
-        if (!userPickedCaseRef.current) {
+        // Never swap the case under a procedure that is already running
+        if (!userPickedCaseRef.current && stageRef.current === 'studio') {
           activateCase(loaded);
         }
       })
@@ -482,6 +485,7 @@ export default function App() {
             onOpenHelp={openHelp}
             onExitToCases={handleExitToCases}
             startWithDemo={launchDemo}
+            paused={showDebriefModal}
             audioEnabled={audioEnabled}
             onToggleAudio={handleToggleAudio}
             usbRig={usbRig}

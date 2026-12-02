@@ -156,17 +156,8 @@ function nihssSeverity(nihss: number): string {
   return 'severe';
 }
 
-/**
- * Plain case name in sentence case. `caseDisplayName` keeps whatever capitals the artery label
- * has ("Left internal carotid Cavernous/Supraclinoid occlusion"), which matters once the clot is
- * moved or a scan is imported; abbreviations such as M1, ACA and PCom stay as they are.
- */
-function caseName(occlusionLabel: string): string {
-  return caseDisplayName(occlusionLabel).replace(
-    /([\s/-])([A-Z][a-z]{2,})\b/g,
-    (_match, sep: string, word: string) => `${sep}${word.toLowerCase()}`
-  );
-}
+/** Plain case name in sentence case ("Right M1 occlusion"). */
+const caseName = caseDisplayName;
 
 /** "Right M1 occlusion" → "right M1" (keeps names such as "ACom" intact). */
 function arteryFromName(displayName: string): string {

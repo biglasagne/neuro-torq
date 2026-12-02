@@ -380,7 +380,14 @@ export function caseDisplayName(occlusionLabel: string): string {
     .replace(/\bICA\b/i, 'internal carotid')
     .replace(/\bBasilar Artery Tip\b/i, 'Basilar tip')
     .replace(/\bBasilar Artery\b/i, 'Basilar');
-  const name = `${side}${s}`.trim();
+  // Sentence case: artery labels from imported scans and moved clots arrive capitalised
+  // ("Internal carotid Cavernous/Supraclinoid"). Abbreviations such as M1 or ACom are kept.
+  const name = `${side}${s}`
+    .trim()
+    .replace(
+      /([\s/-])([A-Z][a-z]{2,})\b/g,
+      (_match, sep: string, word: string) => `${sep}${word.toLowerCase()}`
+    );
   return `${name.charAt(0).toUpperCase()}${name.slice(1)} occlusion`;
 }
 

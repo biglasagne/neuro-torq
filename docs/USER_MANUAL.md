@@ -1,208 +1,248 @@
-# NeuroVIST — Complete Illustrated User Manual
+# NeuroVIST user manual
 
-Welcome to **NeuroVIST**, a medical-grade browser simulator for **acute ischemic stroke mechanical thrombectomy**, modeled on modern biplane neuro-angiography suites (Siemens *ARTIS icono* / Philips *Azurion*).
+NeuroVIST is a stroke thrombectomy simulator that runs in your browser. You steer catheters through real patient anatomy on a simulated X-ray, and the app tells you what to do next at every step.
 
-> **Live Simulator:** [https://biglasagne.github.io/neurovist-thrombectomy-sim/](https://biglasagne.github.io/neurovist-thrombectomy-sim/)
-> **Interactive Web Manual (with search, dark/light toggle & click-to-zoom):** [https://biglasagne.github.io/neurovist-thrombectomy-sim/docs/](https://biglasagne.github.io/neurovist-thrombectomy-sim/docs/)
+> **Simulator:** https://biglasagne.github.io/neurovist-thrombectomy-sim/
+> **Web version of this manual** (search, dark mode, zoomable screenshots): https://biglasagne.github.io/neurovist-thrombectomy-sim/docs/
 
----
+## Contents
 
-## Table of Contents
+**Start here**
+1. [60-second quick start](#60-second-quick-start)
+2. [The screen at a glance](#the-screen-at-a-glance)
+3. [Your first case, step by step](#your-first-case-step-by-step)
 
-1. [60-Second Quick Start](#60-second-quick-start)
-2. [Case Prep & Real Patient Scans](#1-case-prep--real-patient-scans)
-3. [Biplane Angio Suite Layout](#2-biplane-angio-suite-layout)
-4. [Fluoroscopy, Polychromatic DSA & Angle-Tracking 3D Roadmap](#3-fluoroscopy-polychromatic-dsa--angle-tracking-3d-roadmap)
-5. [C-Arm & DSA Tools Drawer](#4-c-arm--dsa-tools-drawer)
-6. [Workflow A: Solumbra Stentriever & Active Push-and-Fluff](#5-workflow-a-solumbra-stentriever--active-push-and-fluff)
-7. [Workflow B: ADAPT Direct Aspiration, 35° Bevel & Cyclic 2 Hz](#6-workflow-b-adapt-direct-aspiration-35-bevel--cyclic-2-hz)
-8. [Real-World Complications, 3DRA & Table-Side *syngo DynaCT*](#7-real-world-complications-3dra--table-side-syngo-dynact)
-9. [Control DSA, Cine Replay & *syngo iFlow* Perfusion](#8-control-dsa-cine-replay--syngo-iflow-perfusion)
-10. [Fellowship Blind Exam Mode, Case Debrief & ALARA Skin Dose](#9-fellowship-blind-exam-mode-case-debrief--alara-skin-dose)
-11. [Complete Keyboard, Mouse & DIY USB Rig Reference](#10-complete-keyboard-mouse--diy-usb-rig-reference)
-12. [Clinical Safety Tips & Troubleshooting](#11-clinical-safety-tips--troubleshooting)
+**The basics**
+4. [Choosing a case](#choosing-a-case)
+5. [Devices and moving them](#devices-and-moving-them)
+6. [Taking pictures](#taking-pictures)
+7. [Two ways to remove a clot](#two-ways-to-remove-a-clot)
+8. [Reading your results](#reading-your-results)
 
----
+**Going further**
+9. [The More panel](#the-more-panel)
+10. [Emergencies](#emergencies)
+11. [Exam mode](#exam-mode)
+12. [Custom clots and your own scans](#custom-clots-and-your-own-scans)
 
-## 60-Second Quick Start
-
-1. **Launch Case Prep:** NeuroVIST opens with a real patient head CTA (`TopCoW CTA #004`, proximal Right M1 occlusion) pre-loaded. Keep **Practice** selected and click **Open in Angio Suite →**.
-2. **Follow the Live Guidance Strip — or click Auto Demo (`P`):** The single-line top strip guides you through `Step 1/8 → Step 8/8` with 1-click contextual actions. Press **`P`** anytime to watch a complete first-pass `mTICI 3` procedure; press any key to take manual control immediately.
-3. **Core 5 Keys:**
-   - **`1`–`5`** — Select device (`1` BGC · `2` 6F Asp · `3` Micro · `4` Wire · `5` Stent)
-   - **`W` / `S`** — Advance / retract (hold **`Shift`** for fine precision)
-   - **`A` / `D`** — Rotate wire J-tip or 6F 35° aspiration bevel (tap = ±15°, hold = continuous)
-   - **`X`** — Run timed DSA angiogram
-   - **`R`** — Lock live angle-tracking **`3D ROADMAP`**
+**Reference**
+13. [Keyboard and mouse](#keyboard-and-mouse)
+14. [Glossary](#glossary)
+15. [Troubleshooting](#troubleshooting)
 
 ---
 
-## 1. Case Prep & Real Patient Scans
+## 60-second quick start
 
-![Case Prep Workstation with TopCoW 2024 CTA/MRA worklist, 3-plane MPR, 3D Vascular Twin, and Practice/Exam switch](../public/docs/screenshots/01-case-prep-mpr.png)
+1. **Press Start case.** The simulator opens on the Cases screen with a beginner patient already selected.
+2. **Follow the guidance bar.** The bar under the X-ray always shows the next step. When it has a green button, press it. When it says hold a key, hold that key.
+3. **Learn five keys.** `1`–`5` pick a device, `W` pushes it forward, `S` pulls it back, `A` `D` steer the wire.
 
-- **Patient Worklist (Left):** Includes **3 real anonymized patient scans** from the *TopCoW 2024* dataset (Right M1 CTA, Basilar Tip CTA, Left M1 3T TOF-MRA) plus **4 structured training scenarios** (Type I/III aortic arches, M2 superior division, Carotid-T).
-- **Synchronized 3-Plane MPR (Top):** Scroll slices on **Axial (Z)**, **Coronal (Y)**, and **Sagittal (X)** planes. Switch clinical window presets (**CTA**, **Brain**, **Bone**, **MRA**, **MIP**), toggle vessel segmentation overlay, or click **Center Clot**.
-- **Interactive Clot Placement & Scan Import:** Click any artery on the MPR or 3D Vascular Twin to move the occlusion. Import local `.nii.gz`, multi-slice `.dcm` DICOM series, or 2D angiography images via **Import hospital scan**.
-- **Pre-Op Anatomy Intelligence Strip:** Automatically computes **Arch Type**, **ICA Siphon Tortuosity Grade (I–IV)**, **Target Caliber (mm)**, **Clot-to-Bifurcation Distance**, **Optimal Non-Foreshortened Plane A Working Angle**, and recommended strategy for both built-in TopCoW scans and custom hospital imports.
-- **Advanced Thrombus Setup & Mode:** Expand **Advanced segmentation & thrombus setup** to tune clot length (`6–24 mm`) and histology (**Soft**, **Mixed**, or **Firm / calcified**). Choose **Practice** or **Exam** (Fellowship Blind Exam) before clicking **Open in Angio Suite →**.
+![Cases screen](../public/docs/screenshots/01-cases.png)
 
----
+Prefer to watch first? Press **Watch demo** next to Start case. The simulator performs the whole procedure and explains each step. Press any control to take over.
 
-## 2. Biplane Angio Suite Layout
+## The screen at a glance
 
-![Biplane Angio Suite showing Plane A Frontal, Plane B Lateral, 3D Vascular Twin, top vitals bar, and 4-zone Bedside Console](../public/docs/screenshots/02-native-fluoroscopy.png)
+![Procedure screen](../public/docs/screenshots/03-procedure-start.png)
 
-- **Smooth Fresnel Glass 3D Vascular Twin (`FLOW` toggle):** Seamless 16-sided translucent glass arteries with live endoluminal wire tracking (the `0.014″` J-tip elastically deflects along the inner wall, inducing realistic focal arterial wall tenting and whole-segment shift without ever escaping the lumen).
+| Part | Where | What it is |
+| :--- | :--- | :--- |
+| Progress | Top, centre | The five phases of the procedure. The current one is ringed. |
+| X-ray | Left | The live picture you work from, seen from the front. |
+| 3D view | Right | The same arteries in 3D. Red is flowing, blue is blocked, the bright spot is the clot. |
+| Guidance bar | Under the pictures | What to do now, and why. |
+| Next-step button | Right end of the guidance bar | The one green button. It always does the next correct thing. |
+| Devices | Dock, left | The five tools. The ringed one is the one you are moving. |
+| Move | Dock, middle | Advance, retract and steer, plus how hard you are pushing. |
+| Actions | Dock, right | Pictures (angiogram, roadmap, contrast) and treatment (balloon, suction, stent). |
+| More | Top right | Everything else: views, imaging tools, training options, settings. |
 
-![Macro close-up of smooth Fresnel glass 3D Vascular Twin and endoluminal J-tip microwire](../public/docs/screenshots/18-smooth-3d-twin-wire-biomechanics.png)
+The top bar also shows time, X-ray time and contrast used, a sound switch, **Help**, and **Finish**, which opens your results.
 
-- **Top Header Bar:** Active patient/modality badge, live ECG & blood pressure, fluoroscopy time, radiation DAP (`mGy·cm²`), iodine contrast volume (`mL`), live `mTICI`, cath-lab audio toggle, **Controls**, and **End Case**.
-- **Procedure & Layout Toolbar:** 5-step clinical progress strip (`1 Baseline DSA → 5 Control DSA`), viewport layout toggle (**Biplane**, **Biplane + 3D**, **Plane A + 3D**), **Replay DSA**, **Auto Demo**, **Proctor**, **Exam**, and `?`.
-- **4-Zone Bedside Console (Bottom):**
-  1. **Coaxial Stack (`1–5`):** Select active catheter/wire and see its live anatomical location.
-  2. **Drive & Torque:** Advance/Retract, proportional push/pull slider, live **Tip Force (N)** & **Vessel Shift (mm)**, and the rotary **J-Tip / Bevel 35°** torque dial.
-  3. **X-Ray & Angio:** **Fluoro (`Space`)**, **Inject (`C`)**, **DSA (`X`)**, **Roadmap (`R`)**, and **C-Arm & DSA Tools** drawer.
-  4. **Thrombectomy:** **BGC Balloon (`B`)**, **Aspiration (`V`)**, and **Deploy Stent (`U`)** — contextual pills (`Cyclic 2Hz`, `Fluff +35%`) appear strictly while active so the console stays uncluttered at rest.
+## Your first case, step by step
 
----
+A thrombectomy has eight steps. The guidance bar walks you through them in order.
 
-## 3. Fluoroscopy, Polychromatic DSA & Angle-Tracking 3D Roadmap
+1. **Take the first angiogram.** Press **Run angiogram** or `X`. Contrast fills the arteries and stops where the clot is.
+2. **Save a roadmap.** Press **Capture roadmap** or `R`. The arteries stay drawn on the live X-ray while you steer.
+3. **Cross the clot with the wire.** The wire is device `4`. Hold `W` to push it through the clot. At forks, tap `A` or `D` to aim at the branch the guidance bar names.
+4. **Follow with the microcatheter.** Press **Select the microcatheter** (`3`), then hold `W` until it has passed the clot.
+5. **Bring the aspiration catheter to the clot.** Select it (`2`) and hold `W` until its tip reaches the near side of the clot.
+6. **Grip the clot.** Press **Deploy stent** (`U`) and wait while it grips. For a suction-only plan the button is **Start suction** (`V`).
+7. **Pull the clot out.** Press **Inflate balloon** (`B`), **Start suction** (`V`), then pull back slowly with `Shift`+`S`.
+8. **Check the result.** **Deflate balloon** if it is still up, then **Run final angiogram** (`X`). Press **See results**.
 
-### WebGL2 Polychromatic Baseline DSA
+![Roadmap with the Advance control highlighted](../public/docs/screenshots/05-roadmap.png)
 
-NeuroVIST renders X-ray images via a **3-pass WebGL2 GPU pipeline** simulating a 6-bin NIST polychromatic spectrum (`31–80 keV`) with true **33.17 keV iodine K-edge** and **78.39 keV platinum K-edge** absorption, bone beam-hardening, CsI quantum grain, and logarithmic subtraction bone-edge ghosts.
+When a step needs a held key, the matching control in the dock is highlighted instead of a button appearing.
 
-Press **`X`** (or click **Run Baseline DSA**) to identify the abrupt arterial occlusion meniscus:
+![Pulling the clot out](../public/docs/screenshots/07-retrieve.png)
 
-![WebGL2 Polychromatic Baseline DSA showing blunt Right M1 occlusion cutoff and bone subtraction ghosts](../public/docs/screenshots/03-polychromatic-baseline-dsa.png)
+## Choosing a case
 
-### Live Angle-Tracking `3D ROADMAP`
+- **Real patient scans** are three anonymised head scans with a clot simulated in them. **Training anatomy** is four generated patients with easier or harder anatomy.
+- Each card shows the blocked artery, the patient and a level: Beginner, Intermediate or Advanced.
+- The **Briefing** explains the problem, the suggested plan and the anatomy in plain words.
+- **Guided** gives you the guidance bar. **Exam** turns the hints off and scores you.
+- **Watch demo** plays the whole procedure for you.
 
-Press **`R`** (or click **Capture Roadmap**) once arterial opacification peaks. NeuroVIST engages **`3D ROADMAP`**: a translucent silver-white arterial tree overlaid onto live fluoroscopy.
+## Devices and moving them
 
-Drag either detector canvas to rotate the C-arm to any oblique working angle (e.g., `LAO 37° CRAN 23°`), pan (`Shift`+drag), or zoom (wheel). The 3D arterial mask dynamically re-projects pixel-locked onto the rotated skull and coaxial devices **without injecting additional contrast**:
+| Key | Device | What it is for |
+| :--- | :--- | :--- |
+| `1` | Balloon guide | The large outer tube in the neck. Its balloon pauses blood flow while you pull the clot out. |
+| `2` | Aspiration | A suction tube you bring right up to the clot. |
+| `3` | Microcatheter | A thin tube that follows the wire through the clot and delivers the stent. |
+| `4` | Wire | The steerable guide wire. It goes first and everything else follows it. |
+| `5` | Stent retriever | A mesh that opens inside the clot, grips it and pulls it out. |
 
-![Angle-tracking 3D Roadmap dynamically re-projected and locked at LAO 37 CRAN 23](../public/docs/screenshots/04-3d-roadmap-angle-tracking.png)
+- **Advance** with `W` or `↑`, **retract** with `S` or `↓`. Hold the key; let go to stop.
+- Hold `Shift` as well for **fine control**. Use it near forks and when pulling a gripped clot.
+- **Steer** with `A` and `D`, or drag the dial.
+- The X-ray switches on by itself whenever you move something.
+- **Force**: grey is normal, amber means ease off, red means the device is buckling. Pull back a little.
 
----
+## Taking pictures
 
-## 4. C-Arm & DSA Tools Drawer
+- **Angiogram** (`X`): injects contrast and records a clean picture of the arteries.
+- **Roadmap** (`R`): keeps the artery outline on the live X-ray.
+- **Contrast puff** (`C`, hold): briefly lights up the arteries around the tip.
+- **Replay**: play back the last angiogram, step through frames, show a colour flow map, or use a frame as the roadmap.
+- Drag the X-ray to tilt the X-ray arm. **Reset view** appears if you move away from the recommended angle.
 
-Click **C-Arm & DSA Tools** in Zone 3 to open the compact drawer for projections, collimation, post-processing, and optional teaching overlays:
+## Two ways to remove a clot
 
-![C-Arm and DSA Tools drawer showing Working Views, FOV magnification, collimation shutters, Auto Pixel Shift, Landmarking, and Teaching Overlays](../public/docs/screenshots/05-carm-dsa-tools.png)
+**Stent retriever plus suction**
+1. Microcatheter past the clot (`3`, `W`).
+2. Aspiration catheter up to the clot (`2`, `W`).
+3. Deploy the stent (`U`) and wait for it to grip.
+4. Inflate the balloon (`B`), start suction (`V`).
+5. Select the stent (`5`) and pull back slowly (`Shift`+`S`).
 
-- **Working Views:** Instant presets (*AP Townes*, *Lateral*, *R-M1 Working*, *L-M2 Working*, *Basilar Tip*, *Arch LAO 35°*).
-- **FOV & Collimation:** Magnify `32 → 22 → 16 → 11 cm` and tighten X/Y shutters to cut DAP dose and sharpen contrast.
-- **DSA Image Tools:** **Auto Pixel Shift** / manual `ΔX, ΔY` to remove motion bone ghosts, plus **Landmarking (%)** bone reference mix.
-- **Contrast Injection:** Rate (`3 / 5 / 8 mL/s`) and injection lumen selector.
-- **Teaching Overlays & Safe Reset:** Optional *3D Vessel Overlay*, *C-Arm Beams in 3D*, *Vessel Labels*, and a 2-click **Confirm Reset?** guard.
+For a tough clot, **Firm grip** (`Shift`+`U`) opens the stent wider.
 
----
+**Suction only**
+1. Aspiration catheter up to the clot (`2`, `W`).
+2. Turn its angled tip toward the clot with `A` `D`.
+3. Start suction (`V`) and wait for "Clot captured".
+4. Inflate the balloon (`B`) and pull back slowly.
 
-## 5. Workflow A: Solumbra Stentriever & Active Push-and-Fluff
+If the dock says "Clot stuck", switch to **Pulsed** suction (`Shift`+`V`).
 
-1. Run **Baseline DSA (`X`)** and lock **`3D ROADMAP` (`R`)**.
-2. Select **`4 0.014″ Wire`** (`4`), steer across bifurcations using **`A`/`D`** J-tip torque and advance (`W`) past the thrombus.
-3. Track **`3 Micro`** (`3`) distal to the clot, then advance **`2 6F Asp`** (`2`) up to the proximal clot face (`2–6 mm`).
-4. Press **`U` (Deploy Stent)** to unsheathe the Solitaire X stentriever across the thrombus.
-5. *(Optional)* Press **`Shift+U`** or click the inline **`Fluff`** pill to activate **Active Push-and-Fluff (`+35%` radial flare)** for faster clot integration and stronger retention around sharp siphon curves.
-6. Once integration reaches `≥ 65–100%`, inflate **BGC Balloon (`B`)**, turn **Aspiration (`V`)** ON, select **`5 Stent`** (`5`), and retract gently (`S`, keep `< 10 mm/s`).
+Three habits: balloon up before you pull, suction on while you pull, pull slowly.
 
-![Solitaire X Stentriever deployed across M1 clot with Active Push-and-Fluff (+35%) engaged](../public/docs/screenshots/06-stentriever-push-fluff.png)
+## Reading your results
 
----
+![Results](../public/docs/screenshots/09-results.png)
 
-## 6. Workflow B: ADAPT Direct Aspiration, 35° Bevel & Cyclic 2 Hz
+- **The verdict** comes first in plain words, with the mTICI score (0 still blocked, 3 fully reopened; 2b or better is a success).
+- **Score** out of 100 with a grade.
+- **Next time**: one thing to do differently.
+- **Five numbers**: attempts, total time, X-ray time, contrast, peak force.
+- **Details**: Benchmarks, What happened, Force trace, Skin dose.
+- **Export**: copy a summary, save a printable report, download the data, or open a CT check for bleeding.
 
-For direct aspiration (**ADAPT**), NeuroVIST runs a **local 3D clot-face micro-CFD wake solver** (`512` velocity tracers) coupled to a **compressible porous viscoelastic clot plug** in Rust/WASM:
+## The More panel
 
-![ADAPT Cyclic 2 Hz unlocking and corking a firm clot with emerald Bevel 35 degree dial, Gap 1.8 mm Suction 85%, and 3D micro-CFD wake](../public/docs/screenshots/07-cyclic-aspiration-3d-micro-cfd.png)
+Open it with **More** in the top bar, or `M`.
 
-1. **Close the Gap to `≤ 2.0 mm`:** Select **`2 6F Asp`** (`2`) and advance to the proximal clot face. Zone 2 automatically reveals plain-English **`Gap X.X mm · Suction XX%`** — closing from `5 mm` to `≤ 2 mm` increases 3D sink capture from `<25%` to `>85%`.
-2. **Align the 35° Angled Bevel:** When `6F Asp` is selected, Zone 2's torque dial transforms into **`BEVEL 35°`**, and the 3D Twin renders a rotating 35° beveled platinum cuff surrounded by glowing 3D wake tracers. Rotate with **`A`/`D`** until the dial turns **emerald** (`Suction ≥ 80%`).
-3. **Engage Vacuum & Switch to Cyclic 2 Hz on Firm Clots:** Press **`V`** to turn Aspiration ON; the inline **`Static → 2Hz`** pill appears beside it. Soft/mixed clots cork under static `-28.6 inHg`, while **Firm / calcified clots** stall at the rim (`Rim lock`). Click **Switch to Cyclic 2Hz** (or **`Shift+V`**) to oscillate `-18 ↔ -28.6 inHg` at `2 Hz`, expelling pore fluid to clear rim lock, cork the clot (`100%`), and gain `+35%` withdrawal retention.
+![More panel](../public/docs/screenshots/10-more-view.png)
 
----
+- **View**: screen layout (X-ray + 3D, two X-rays, two X-rays + 3D), X-ray angle presets and sliders, zoom, narrowing the beam, overlays.
+- **Imaging**: replay, contrast settings, angiogram clean-up, 3D spin to find the best angle, CT check for bleeding, skin dose.
+- **Training**: Guided or Exam, Watch demo (`P`), the eight-step checklist, practise an emergency, restart case.
+- **Settings**: sound, precision controls, shortcuts, this manual, USB training rig.
 
-## 7. Real-World Complications, 3DRA & Table-Side *syngo DynaCT*
+## Emergencies
 
-NeuroVIST models three realistic intra-procedural complications — triggered naturally by aggressive high-force driving or launched on demand via **Spasm Drill** and **Perf. Drill** inside **C-Arm & DSA Tools**:
+The guidance bar turns into an alert and its button becomes the rescue.
 
-- **Ophthalmic Artery Ledge & Mechanical Vasospasm + IA Verapamil:** Advancing an unbridged 6F catheter around the siphon can snag on the ophthalmic ledge (clear by advancing Microcatheter `3` ahead, aligning the 35° bevel, or stentriever anchoring). Aggressive tracking induces focal **mechanical vasospasm** (narrowing vessel caliber on WebGL2 DSA, 3D Roadmap & 3D Twin); click **Infuse IA Verapamil** on the Guidance Strip to smoothly restore caliber and flow.
+![Puncture alert](../public/docs/screenshots/15-emergency.png)
 
-![Intracranial R-MCA M1 mechanical vasospasm with 1-click Infuse IA Verapamil rescue banner](../public/docs/screenshots/14-vasospasm-verapamil.png)
-
-- **Vessel Perforation, SAH Extravasation & Emergency BGC Tamponade:** Excessive sustained wall stress ruptures the artery, producing a live **pulsatile SAH contrast extravasation cloud**, rising **ICP**, and **Cushing reflex vitals** (bradycardia + hypertension + solemn ECG tone). Immediately inflate **BGC Balloon (`B`)** and hold continuous flow arrest until tamponade seals the rent.
-
-![Intracranial M1 vessel perforation showing SAH contrast extravasation cloud, Cushing reflex vitals, ICP 26, and Inflate BGC tamponade CTA](../public/docs/screenshots/15-perforation-sah-tamponade.png)
-
-- **200° `3DRA` Working-Angle Spin & Table-Side *syngo DynaCT*:** Click **3DRA Angle Spin** inside *C-Arm & DSA Tools* to sweep Plane A through 200° and auto-snap to the non-foreshortened Optimal Working Angle. Click **Table-Side DynaCT** (or **DynaCT Check** in Debrief) to reconstruct Axial & Coronal brain-window (`W:90 L:40 HU`) cone-beam CT slices confirming hemorrhage-free parenchyma or revealing bright hyperdense Sylvian SAH/extravasation (`+150..+430 HU`):
-
-![Table-Side syngo DynaCT Hemorrhage Check showing Axial and Coronal brain window CT slices with +430 HU right Sylvian SAH](../public/docs/screenshots/16-table-side-dynact-sah.png)
-
----
-
-## 8. Control DSA, Cine Replay & *syngo iFlow* Perfusion
-
-After clot extraction, press **`X`** to run a **Control DSA** confirming `mTICI 3` antegrade filling of all distal cortical branches:
-
-![Control DSA confirming First-Pass mTICI 3 complete arterial reperfusion](../public/docs/screenshots/08-control-dsa-mtici3.png)
-
-Click **Replay DSA** in the toolbar to scrub frame-by-frame through **Mask → Arterial → Capillary → Venous** phases (including staggered dural venous sinus filling):
-
-![DSA Cine Replay scrubber inspecting late venous sinus drainage](../public/docs/screenshots/09-control-dsa-venous-cine.png)
-
-Inside the docked DSA Cine Bar, click **`iFlow`** to compute a real-time **Siemens *syngo iFlow* color-coded Time-to-Peak (TTP)** map. Click Plane A to move **ROI 1 (Proximal)** and **ROI 2 (Distal)** and read the live **Time-Density Curves** and **Cerebral Circulation Time (CCT)**:
-
-![syngo iFlow color-coded TTP perfusion map and dual-ROI Time-Density Curve showing CCT 4.6 seconds](../public/docs/screenshots/10-iflow-parametric-perfusion.png)
-
----
-
-## 9. Fellowship Blind Exam Mode, Case Debrief & ALARA Skin Dose
-
-Toggle **Exam** in Case Prep or the Angio toolbar to enter **Fellowship Blind Exam Mode**: full-width pure biplane fluoroscopy with the 3D Twin, Guidance Strip, Proctor, Auto Demo, steering cues, and live `mTICI` completely hidden until Case Debrief:
-
-![Fellowship Blind Exam Mode in pure biplane fluoroscopy with all aids hidden](../public/docs/screenshots/11-blind-exam-mode.png)
-
-Click **View Case Debrief** / **End Case** to inspect all 7 clinical benchmarks, compare your tip force and vessel shift against the green **Attending Band (`1.2–6.2 N`)** in the **Force & Ghost** tab, and export an illustrated **PDF** report, **DICOM-SR JSON** log, or clipboard summary:
-
-![Case Debrief modal showing mTICI 3 scorecard, Force and Ghost chart against Attending Band, and Export PDF/JSON tools](../public/docs/screenshots/12-case-debrief-force-ghost.png)
-
-Select the **Skin Dose** tab inside Case Debrief to inspect the `18×9` cranial entrance **Peak Skin Dose (PSD)** ALARA heatmap separating Plane A and Plane B beam footprints, or click **DynaCT Check** directly from the footer:
-
-![Case Debrief Skin Dose tab showing 18x9 ALARA cranial radiation heatmap and DynaCT Check button](../public/docs/screenshots/17-alara-skin-dose-debrief.png)
-
----
-
-## 10. Complete Keyboard, Mouse & DIY USB Rig Reference
-
-Press **`?`** (or click **Controls**) anytime to inspect the zero-scroll shortcut card, live **WASM (1D + 3D Micro-CFD)** / **GPU (WebGL2 Polychromatic)** status, or connect a low-cost **WebSerial DIY USB catheter rig** (`115200 baud`, Chrome/Edge):
-
-![Controls and Clinical Workflow Guide showing keyboard/mouse reference, WASM/GPU engine badges, and Connect USB Rig](../public/docs/screenshots/13-controls-hardware-rig.png)
-
-| Input | Action |
+| What happened | What to do |
 | :--- | :--- |
-| **`1` – `5`** | Select device (`1` BGC · `2` 6F Asp · `3` Micro · `4` 0.014″ Wire · `5` Stent) |
-| **`W` / `S`** or **`↑` / `↓`** | Advance / retract active device (hold **`Shift`** for fine precision) |
-| **`A` / `D`** or **`←` / `→`** | Tap ±15° or hold to rotate wire J-tip (`4`) or 6F 35° bevel (`2`) |
-| **`Space` (hold)** | Live Fluoroscopy foot pedal (release for Last Image Hold) |
-| **`C` (hold)** | Inject iodine contrast through active catheter lumen |
-| **`X` · `R`** | **`X`**: Timed DSA Cine · **`R`**: Angle-tracking `3D ROADMAP` |
-| **`B`** | Inflate / deflate 8F Balloon Guide Catheter (flow arrest) |
-| **`V` · `Shift+V`** | **`V`**: Vacuum ON/OFF · **`Shift+V`**: Static vs **Cyclic 2 Hz** |
-| **`U` · `Shift+U`** | **`U`**: Deploy / resheathe Stent · **`Shift+U`**: **Push-and-Fluff (+35%)** |
-| **`P`** | Start / pause live clinical Auto Demo |
-| **Mouse on Fluoro** | Drag: C-arm angle · `Shift`+Drag: pan · Wheel: FOV zoom · Double-click: reset |
-| **`?` / `H`** | Toggle Controls & Clinical Workflow Guide |
+| Artery puncture | Inflate the balloon (`B`) and keep it up until the bleed seals, then run the CT check. |
+| Artery spasm | Press **Give verapamil** and wait. |
+| Catheter caught on a bend | Switch to the microcatheter and lead with it. |
+| Clot stuck at the catheter tip | Switch to pulsed suction (`Shift`+`V`). |
+| Too much force | Pull back a little with `S`. |
+
+Rehearse these with **More → Training → Practise an emergency**.
+
+## Exam mode
+
+- Choose **Exam** on the Cases screen, or switch in More → Training.
+- No step guidance, no progress display, no 3D view; two X-rays like a real suite. Alerts still appear.
+- Press **Finish** when you are done.
+
+![Exam mode](../public/docs/screenshots/16-exam-mode.png)
+
+## Custom clots and your own scans
+
+On the Cases screen, switch from **Briefing** to **Scan & clot setup**.
+
+![Scan and clot setup](../public/docs/screenshots/02-scan-and-clot-setup.png)
+
+- **Move the clot**: click any artery in a scan plane or in the 3D view.
+- **Clot**: length, and soft, mixed or firm.
+- **Scan display**: brightness presets, thick slab, vessel overlay.
+- **Vessel detection (advanced)**: adjust and re-detect.
+- **Import a scan…**: load a DICOM series, NIfTI file or angiography image. Imports stay in your browser and are forgotten on reload.
+
+## Keyboard and mouse
+
+| Key | Does |
+| :--- | :--- |
+| `1`–`5` | Select a device |
+| `W` / `↑`, `S` / `↓` | Advance, retract (hold) |
+| `Shift` | Fine control |
+| `A` `D` / `←` `→` | Steer |
+| `X` | Angiogram |
+| `R` | Roadmap on or off |
+| `C` | Contrast puff (hold) |
+| `Space` | Manual X-ray (hold) |
+| `B` | Balloon up or down |
+| `V`, `Shift`+`V` | Suction, pulsed suction |
+| `U`, `Shift`+`U` | Deploy or resheath stent, firm grip |
+| `P` | Start or stop the demo |
+| `M` | More |
+| `?` / `H` | Controls |
+| `Esc` | Close whatever is open |
+
+Mouse on the X-ray: drag tilts the X-ray arm, `Shift`+drag moves the table, scroll zooms, double-click recentres. On the 3D view: drag rotates, scroll zooms.
+
+## Glossary
+
+| Term | Meaning |
+| :--- | :--- |
+| Thrombectomy | Removing a blood clot from an artery with catheters. |
+| Angiogram (DSA) | An X-ray recording made while contrast flows through the arteries. |
+| Roadmap | The artery outline from an angiogram, kept on the live X-ray. |
+| Contrast | Iodine dye that makes blood visible on X-ray. |
+| mTICI | The 0–3 score for how well flow was restored. 2b or higher is success. |
+| First pass | Reopening the artery on the first attempt. |
+| Balloon guide (BGC) | The outer catheter in the neck; its balloon pauses flow. |
+| Suction (aspiration, ADAPT) | Removing the clot by suction through a catheter touching it. |
+| Pulsed suction | Suction that cycles to work a firm clot loose. |
+| Stent retriever | A mesh that grips the clot and is pulled out with it. |
+| Firm grip | Pushing while deploying the stent so it opens wider (push-and-fluff). |
+| NIHSS | Stroke severity from 0 to 42. Higher is worse. |
+| LAO / RAO, cranial / caudal | Directions the X-ray arm is tilted. |
+| Vasospasm | An artery clamping down after irritation. Treated with verapamil. |
+| Perforation | A device puncturing the artery wall. |
+
+## Troubleshooting
+
+- **I do not know what to do next.** Read the guidance bar. Press its green button, or use the highlighted control in the dock.
+- **The device will not go forward.** Check which device is ringed. Advance the wire first. If the force bar is amber or red, pull back and re-steer.
+- **The wire goes into the wrong branch.** Pull back below the fork, tap `A` or `D` until the hint says aligned, then advance with `Shift`+`W`.
+- **The angiogram shows nothing beyond a point.** That is the clot.
+- **Shortcuts stopped working.** Click once on the X-ray or the dock.
+- **The clot broke up.** Pull more slowly, wait for the stent to grip, balloon up and suction on first.
+- **Start over.** More → Training → Restart case, or Finish → Try again.
+- **Black or slow screen.** Use a recent desktop browser with WebGL2 and hardware acceleration.
 
 ---
 
-## 11. Clinical Safety Tips & Troubleshooting
-
-- **M1 Perforator Stretch:** Keep **Vessel Shift `< 4.0 mm`** and withdrawal speed **`< 10 mm/s`** during clot retrieval.
-- **Sharp-Bend Shear-Off:** Dock your 6F aspiration catheter near the thrombus (SAVE) or enable **Push-and-Fluff** before pulling a stentriever around the carotid siphon.
-- **Firm Clot Rim-Lock:** If a firm/calcified thrombus stalls at ~42% ingestion under static suction, align the **35° bevel** (`≥ 80%` emerald) and engage **Cyclic 2 Hz (`Shift+V`)**.
-- **Smooth GPU Rendering:** Use desktop Chrome, Edge, Firefox, or Safari with hardware WebGL2 enabled (verify `GPU (WebGL2 Polychromatic)` in Controls `?`).
-- **Disclaimer:** NeuroVIST is an educational and research simulator, not a certified clinical device. Real anonymized scans are from the **TopCoW 2024 Benchmark** (University Hospital Zurich, CC-BY-NC-SA 4.0).
+NeuroVIST is a training aid. It is not a medical device and must not be used to plan or guide treatment of real patients. Real scans: TopCoW 2024, University Hospital Zurich, CC BY-NC-SA 4.0.

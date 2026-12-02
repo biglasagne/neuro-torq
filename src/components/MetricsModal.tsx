@@ -29,6 +29,7 @@ import {
   createEmptyProcedureReport,
   downloadDicomSrJson,
   exportProcedureReportHtml,
+  plainEvent,
 } from '../engine/procedureRecorder';
 import { createInitialSkinDoseMap } from '../engine/skinDoseTracker';
 import { GLOSSARY, MTICI_META, caseDisplayName, formatClock } from '../data/glossary';
@@ -183,47 +184,6 @@ function plainGrade(grade: string): { letter: string; plain: string } {
   return { letter, plain };
 }
 
-/**
- * Plain-language line for each event the simulator records, keyed by its code. The engine's own
- * (clinical) message stays available as the tooltip. Unknown codes fall back to that message.
- */
-const EVENT_COPY: Record<string, string> = {
-  CLOT_INTEGRATED: 'The stent gripped the clot.',
-  RIM_LOCKED: 'The clot got stuck at the catheter tip.',
-  ADAPT_CORKED: 'The clot was captured at the catheter tip.',
-  VACUUM_LOST: 'Suction was turned off during the pull and the clot came loose.',
-  BEND_SHEAR_OFF: 'The clot sheared off at a sharp bend.',
-  FAST_RETRIEVAL: 'Pulled back too fast.',
-  NO_FLOW_ARREST: 'Pulled the clot back without the balloon inflated.',
-  NO_ASPIRATION: 'Pulled the clot back with suction off.',
-  DISTAL_EMBOLIZATION: 'A clot fragment escaped downstream.',
-  CLOT_EXTRACTED: 'The clot was removed.',
-  VASOSPASM: 'The artery went into spasm.',
-  VASOSPASM_RESOLVED: 'The spasm settled.',
-  VERAPAMIL_INFUSED: 'Verapamil was given to relax the artery.',
-  VESSEL_PERFORATION: 'The artery wall was punctured and started to bleed.',
-  PERFORATION_SEALED: 'The bleeding was sealed with the balloon.',
-  CYCLIC_ASPIRATION: 'Switched to pulsed suction.',
-  PUSH_AND_FLUFF: 'The stent was deployed with a firm grip.',
-  BGC_MOVED_INFLATED: 'Tried to move the balloon guide while its balloon was inflated.',
-  STENT_PUSHED_DEPLOYED: 'Tried to push the stent forward while it was open.',
-  OPHTHALMIC_LEDGE: 'The aspiration catheter caught on a ledge in the carotid bend.',
-  UNSUPPORTED_MICROCATHETER: 'The microcatheter went ahead of the wire.',
-  FIRM_CLOT_BUCKLING: 'High resistance while crossing a firm clot.',
-  WIRE_PERFORATION_RISK: 'The wire reached the end of the artery.',
-  VESSEL_SIZE_MISMATCH: 'The device was too large for that artery.',
-  WALL_STRESS_HIGH: 'Pushed too hard on the artery wall.',
-  PERFORATOR_STRETCH: 'Pulled too hard and stretched small side branches.',
-  THREE_DRA_COMPLETE: '3D spin finished.',
-};
-
-function plainEvent(code: string, fallback?: string): string {
-  if (EVENT_COPY[code]) return EVENT_COPY[code];
-  if (fallback) return fallback;
-  const s = code.replace(/_/g, ' ').toLowerCase();
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
 function formatArmAngle(laoRao: number, cranCaud: number): string {
   const lr = Math.round(laoRao);
   const cc = Math.round(cranCaud);
@@ -354,7 +314,7 @@ const FT = {
   padR: 10,
   forceTop: 18,
   forceBottom: 94,
-  stretchTop: 124,
+  stretchTop: 128,
   stretchBottom: 152,
   maxForce: 20,
   maxStretch: 8,
@@ -508,7 +468,7 @@ const ForceTrace: React.FC<{ timeline: ProcedureTimelineSample[]; elapsedSec: nu
           ))}
 
           {/* Artery stretch */}
-          <text x={0} y={FT.stretchTop - 9} {...axisText}>
+          <text x={0} y={FT.stretchTop - 13} {...axisText}>
             Artery stretch (mm)
           </text>
           <line x1={FT.padL} x2={right} y1={chart.yStretch(4)} y2={chart.yStretch(4)} stroke={HEX.line} />
@@ -641,8 +601,8 @@ const SkinDosePanel: React.FC<{ skinDose: SkinDoseMapState }> = ({ skinDose }) =
   const cols = Math.max(1, skinDose.cols);
   const rows = Math.max(1, skinDose.rows);
   const [wrapRef, fullW] = useElementWidth<HTMLDivElement>(624);
-  const W = Math.max(240, fullW - 252);
-  const H = 176;
+  const W = Math.max(240, fullW - 292);
+  const H = 192;
   const padL = 62;
   const padR = 2;
   const padT = 4;
@@ -759,8 +719,12 @@ const SkinDosePanel: React.FC<{ skinDose: SkinDoseMapState }> = ({ skinDose }) =
           </Chip>
         </div>
         <div className="mt-1 text-12 text-ink-3">
-          Limit 2,000 mGy · hottest spot{' '}
-          {psd > 0 ? formatArmAngle(skinDose.hotspotLaoRaoDeg, skinDose.hotspotCranCaudDeg) : 'none yet'}
+          <div>Limit 2,000 mGy</div>
+          <div className="truncate">
+            {psd > 0
+              ? `Hottest spot at ${formatArmAngle(skinDose.hotspotLaoRaoDeg, skinDose.hotspotCranCaudDeg)}`
+              : 'No dose recorded yet'}
+          </div>
         </div>
         <p className="mt-3 text-13 text-ink-2" title={skinDose.alaraAdvice ?? undefined}>
           {advice}
@@ -1196,7 +1160,7 @@ export const MetricsModal: React.FC<MetricsModalProps> = ({
               />
               <span className="text-12 text-ink-3">{detailMeta}</span>
             </div>
-            <div className="mt-3 h-[204px]">
+            <div className="mt-3 h-[196px]">
               {tab === 'benchmarks' ? (
                 <BenchmarkList rows={rows} />
               ) : tab === 'events' ? (

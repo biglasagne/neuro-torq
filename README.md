@@ -2,7 +2,7 @@
 
 Medical-grade, browser-based **acute ischemic stroke mechanical thrombectomy simulator** powered by **WebGL2 multi-pass polychromatic X-ray rendering** and a compiled **Rust/WebAssembly** deformable vascular, porous thrombus, and local 3D micro-CFD physics engine.
 
-![NeuroVIST Biplane Angio Suite with WebGL2 Polychromatic Baseline DSA and 3D Vascular Twin](public/docs/screenshots/03-polychromatic-baseline-dsa.png)
+![NeuroVIST procedure screen: X-ray with roadmap, 3D view, guidance bar and control dock](public/docs/screenshots/05-roadmap.png)
 
 ---
 
@@ -22,7 +22,7 @@ Medical-grade, browser-based **acute ischemic stroke mechanical thrombectomy sim
 | **WebGL2 Polychromatic X-Ray, `3D ROADMAP` & `DynaCT`** | 3-pass GPU pipeline: cached 3D skull raymarch + instanced `GL_FUNC_ADD` optical-depth FBO + 6-bin NIST spectral Beer-Lambert compositor (`33.17 keV` I / `78.39 keV` Pt K-edges, bone beam-hardening, dipole DSA ghosts, CsI grain, live vasospasm constriction & SAH extravasation) + angle-tracking **`3D ROADMAP`**, **200° `3DRA` Spin**, and **Table-Side *syngo DynaCT*** brain-window hemorrhage check |
 | **Rust/WASM Physics, Wire Biomechanics & 3D Micro-CFD** | Compiled `neurovist_physics` WASM (`150.9 kB`): XPBD deformable arteries, **endoluminal wire & elastic J-tip knuckle deflection (zero wall escape)** with **Holzapfel directional wall tenting/bulging & lateral vessel shift**, smooth **16-sided Fresnel glass 3D Vascular Twin (`FLOW` toggle)**, Ford 2005 pulsatility, **Solumbra Active Push-and-Fluff (`+35%`)**, **Cyclic `2 Hz`** porous clot ingestion, **512-tracer 3D micro-CFD wake** with **35° bevel**, ophthalmic ledge, vasospasm + IA Verapamil, and perforation + SAH tamponade |
 | **Perfusion, ALARA Dose & Assessment** | Docked **DSA Cine Replay** scrubber; Siemens ***syngo iFlow*** color-coded TTP + clickable dual-ROI TDC/CCT; **ALARA `18×9` Cranial Peak Skin-Dose (`PSD`) Heatmap**; procedural WebAudio cath-lab & Cushing crisis soundscape; **Fellowship Blind Exam Mode**; **Case Debrief** (`Force & Ghost` attending band, **Export PDF** & **DICOM-SR JSON**) |
-| **Hospital Console & DIY USB Rig** | Matte Siemens *ARTIS icono* / Philips *Azurion* inspired UI with strict progressive disclosure (zero clutter at `1440×900` and `1280×800`) + Chrome/Edge **WebSerial** bridge for low-cost DIY USB catheter training rigs |
+| **Hospital Console & DIY USB Rig** | Minimal "Graphite & Mint" interface: one guidance bar that always shows the next step, a three-group control dock, and a single **More** panel for everything advanced (fits `1440×900` and `1280×800`) + Chrome/Edge **WebSerial** bridge for low-cost DIY USB catheter training rigs |
 
 ---
 
@@ -42,7 +42,7 @@ npm run dev
 
 ### Test & Production Build
 ```bash
-# TypeScript & Physics/Imaging Unit Tests (65 tests across 7 suites)
+# TypeScript unit tests
 npm test
 
 # Rust Physics Unit Tests (10 tests)
@@ -69,10 +69,10 @@ wasm-pack build --target web --release --out-dir ../../src/wasm/neurovist_physic
 │   ├── RESEARCH_IMAGING_UX.md    # Radiographic physics & hospital UI research notes
 │   └── RESEARCH_PHYSICS_FLUIDS.md# Hemodynamics, clot mechanics & micro-CFD research notes
 ├── public/
-│   ├── docs/                     # Hosted interactive HTML User Manual & 13 HD screenshots
+│   ├── docs/                     # Hosted interactive HTML User Manual & screenshots
 │   └── real-cases/               # Processed TopCoW 2024 real CTA & 3T TOF-MRA datasets
 ├── src/
-│   ├── components/               # CaseStudio, AngioSuite, FluoroscopyViewport, VascularTwin3D, VistControlDeck
+│   ├── components/               # CaseStudio, AngioSuite, CoachBar, VistControlDeck, MorePanel, FluoroscopyViewport, VascularTwin3D, ui
 │   ├── engine/                   # WebGL2 DRR & Polychromatic Angio, WASM bridge, iFlow, Audio, WebSerial
 │   └── wasm/neurovist_physics/   # Pre-built release WebAssembly physics kernel
 └── .github/workflows/            # Automated GitHub Pages CI/CD deployment

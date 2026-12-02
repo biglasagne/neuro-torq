@@ -6,6 +6,7 @@ import type {
   SimulationState,
 } from '../types/simulation';
 import { computeProficiencyBreakdown } from './metricsEngine';
+import { MTICI_META, caseDisplayName, patientPhrase } from '../data/glossary';
 
 const MAX_TIMELINE_SAMPLES = 600;
 const MIN_SAMPLE_INTERVAL_SEC = 0.5;
@@ -130,6 +131,48 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/**
+ * Plain-language line for each event the simulator records, keyed by its code. The engine's own
+ * (clinical) message stays available as the tooltip. Unknown codes fall back to that message.
+ * Shared by the Results dialog and the printable report.
+ */
+const EVENT_COPY: Record<string, string> = {
+  CLOT_INTEGRATED: 'The stent gripped the clot.',
+  RIM_LOCKED: 'The clot got stuck at the catheter tip.',
+  ADAPT_CORKED: 'The clot was captured at the catheter tip.',
+  VACUUM_LOST: 'Suction was turned off during the pull and the clot came loose.',
+  BEND_SHEAR_OFF: 'The clot sheared off at a sharp bend.',
+  FAST_RETRIEVAL: 'Pulled back too fast.',
+  NO_FLOW_ARREST: 'Pulled the clot back without the balloon inflated.',
+  NO_ASPIRATION: 'Pulled the clot back with suction off.',
+  DISTAL_EMBOLIZATION: 'A clot fragment escaped downstream.',
+  CLOT_EXTRACTED: 'The clot was removed.',
+  VASOSPASM: 'The artery went into spasm.',
+  VASOSPASM_RESOLVED: 'The spasm settled.',
+  VERAPAMIL_INFUSED: 'Verapamil was given to relax the artery.',
+  VESSEL_PERFORATION: 'The artery wall was punctured and started to bleed.',
+  PERFORATION_SEALED: 'The bleeding was sealed with the balloon.',
+  CYCLIC_ASPIRATION: 'Switched to pulsed suction.',
+  PUSH_AND_FLUFF: 'The stent was deployed with a firm grip.',
+  BGC_MOVED_INFLATED: 'Tried to move the balloon guide while its balloon was inflated.',
+  STENT_PUSHED_DEPLOYED: 'Tried to push the stent forward while it was open.',
+  OPHTHALMIC_LEDGE: 'The aspiration catheter caught on a ledge in the carotid bend.',
+  UNSUPPORTED_MICROCATHETER: 'The microcatheter went ahead of the wire.',
+  FIRM_CLOT_BUCKLING: 'High resistance while crossing a firm clot.',
+  WIRE_PERFORATION_RISK: 'The wire reached the end of the artery.',
+  VESSEL_SIZE_MISMATCH: 'The device was too large for that artery.',
+  WALL_STRESS_HIGH: 'Pushed too hard on the artery wall.',
+  PERFORATOR_STRETCH: 'Pulled too hard and stretched small side branches.',
+  THREE_DRA_COMPLETE: '3D spin finished.',
+};
+
+export function plainEvent(code: string, fallback?: string): string {
+  if (EVENT_COPY[code]) return EVENT_COPY[code];
+  if (fallback) return fallback;
+  const s = code.replace(/_/g, ' ').toLowerCase();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 function buildPrintableTimelineSvg(timeline: ProcedureTimelineSample[], durationSec: number): string {
   const w = 640;
   const h = 150;
@@ -159,18 +202,21 @@ function buildPrintableTimelineSvg(timeline: ProcedureTimelineSample[], duration
     .map((p) => `${xOf(p.tSec).toFixed(1)},${yShift(p.vesselShiftMm).toFixed(1)}`)
     .join(' ');
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;border:1px solid #d5dce6;border-radius:6px;background:#fbfcfe">
-    <line x1="${padL}" y1="${yForce(5)}" x2="${w - padR}" y2="${yForce(5)}" stroke="#e6ecf3" stroke-width="1"/>
-    <line x1="${padL}" y1="${yForce(10)}" x2="${w - padR}" y2="${yForce(10)}" stroke="#e6ecf3" stroke-width="1"/>
-    <line x1="${padL}" y1="${yForce(15)}" x2="${w - padR}" y2="${yForce(15)}" stroke="#f3d5d5" stroke-width="1" stroke-dasharray="3,3"/>
-    <polygon points="${bandTop} ${bandBot}" fill="rgba(16,185,129,0.16)" stroke="rgba(16,185,129,0.45)" stroke-width="1"/>
-    ${forcePts ? `<polyline points="${forcePts}" fill="none" stroke="#2563eb" stroke-width="2"/>` : ''}
-    ${shiftPts ? `<polyline points="${shiftPts}" fill="none" stroke="#0891b2" stroke-width="1.5" stroke-dasharray="4,3"/>` : ''}
-    <text x="6" y="${yForce(15) + 3}" font-size="9" fill="#64748b" font-family="monospace">15N</text>
-    <text x="6" y="${yForce(5) + 3}" font-size="9" fill="#64748b" font-family="monospace">5N</text>
-    <text x="${w - padR + 4}" y="${yShift(4) + 3}" font-size="9" fill="#0e7490" font-family="monospace">4mm</text>
-    <text x="${padL}" y="${h - 6}" font-size="9" fill="#64748b" font-family="monospace">0s</text>
-    <text x="${w - padR - 24}" y="${h - 6}" font-size="9" fill="#64748b" font-family="monospace">${Math.round(maxT)}s</text>
+  const font = 'font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif"';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" style="display:block;width:100%;height:auto">
+    <line x1="${padL}" y1="${yForce(5)}" x2="${w - padR}" y2="${yForce(5)}" stroke="#deded9" stroke-width="1"/>
+    <line x1="${padL}" y1="${yForce(10)}" x2="${w - padR}" y2="${yForce(10)}" stroke="#deded9" stroke-width="1"/>
+    <line x1="${padL}" y1="${yForce(0)}" x2="${w - padR}" y2="${yForce(0)}" stroke="#deded9" stroke-width="1"/>
+    <line x1="${padL}" y1="${yForce(15)}" x2="${w - padR}" y2="${yForce(15)}" stroke="#b3261e" stroke-opacity="0.55" stroke-width="1"/>
+    <polygon points="${bandTop} ${bandBot}" fill="#0b7a62" fill-opacity="0.13"/>
+    ${shiftPts ? `<polyline points="${shiftPts}" fill="none" stroke="#55554f" stroke-width="1.25" stroke-dasharray="4,3" stroke-linejoin="round"/>` : ''}
+    ${forcePts ? `<polyline points="${forcePts}" fill="none" stroke="#1b1b19" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>` : ''}
+    <text x="${padL - 6}" y="${yForce(15) + 3.5}" text-anchor="end" font-size="10" fill="#55554f" ${font}>15 N</text>
+    <text x="${padL - 6}" y="${yForce(10) + 3.5}" text-anchor="end" font-size="10" fill="#55554f" ${font}>10 N</text>
+    <text x="${padL - 6}" y="${yForce(5) + 3.5}" text-anchor="end" font-size="10" fill="#55554f" ${font}>5 N</text>
+    <text x="${w - padR + 6}" y="${yShift(4) + 3.5}" font-size="10" fill="#55554f" ${font}>4 mm</text>
+    <text x="${padL}" y="${h - 5}" font-size="10" fill="#55554f" ${font}>${formatTime(0)}</text>
+    <text x="${w - padR}" y="${h - 5}" text-anchor="end" font-size="10" fill="#55554f" ${font}>${formatTime(maxT)}</text>
   </svg>`;
 }
 
@@ -205,51 +251,83 @@ export function exportProcedureReportHtml(
   const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
   const score = Math.round(Math.max(0, Math.min(100, metrics.overallScore)));
 
+  const outcome = MTICI_META[metrics.mticiGrade] ?? MTICI_META['0'];
+  const caseName = caseDisplayName(clinicalCase.occlusionLabel);
+  const reperfusion = Math.round(Math.max(0, Math.min(100, metrics.reperfusionPercent)));
+  const gradeLetter = breakdown.grade.split(' ')[0] || '';
+  const gradePlain =
+    gradeLetter === 'A+'
+      ? 'Expert level'
+      : gradeLetter === 'A'
+        ? 'Proficient'
+        : gradeLetter === 'B'
+          ? 'Competent'
+          : gradeLetter === 'C'
+            ? 'Developing'
+            : 'Needs practice';
+  const source = clinicalCase.isRealData
+    ? `Real patient scan${clinicalCase.datasetSource ? ` · ${clinicalCase.datasetSource}` : ''}`
+    : (clinicalCase.datasetSource ?? 'Training anatomy');
+
   const dsaImagesHtml =
     reportData.baselineDsaDataUrl || reportData.controlDsaDataUrl
       ? `<section class="section">
-          <h2>Angiographic Keyframes (Baseline vs. Final Control DSA)</h2>
+          <h2>Angiograms: before and after</h2>
           <div class="dsa-grid">
             <figure class="dsa-card">
               ${
                 reportData.baselineDsaDataUrl
-                  ? `<img src="${reportData.baselineDsaDataUrl}" alt="Baseline DSA" />`
-                  : `<div class="dsa-empty">Baseline DSA not captured</div>`
+                  ? `<img src="${reportData.baselineDsaDataUrl}" alt="First angiogram" />`
+                  : `<div class="dsa-empty">No first angiogram was recorded</div>`
               }
-              <figcaption>Baseline Pre-Thrombectomy DSA · ${escapeHtml(clinicalCase.occlusionLabel)}</figcaption>
+              <figcaption><b>Before</b> · first angiogram · ${escapeHtml(caseName)}</figcaption>
             </figure>
             <figure class="dsa-card">
               ${
                 reportData.controlDsaDataUrl
-                  ? `<img src="${reportData.controlDsaDataUrl}" alt="Control DSA" />`
-                  : `<div class="dsa-empty">Control DSA not captured</div>`
+                  ? `<img src="${reportData.controlDsaDataUrl}" alt="Final angiogram" />`
+                  : `<div class="dsa-empty">No final angiogram was recorded</div>`
               }
-              <figcaption>Post-Retrieval Control DSA · mTICI ${escapeHtml(metrics.mticiGrade)} (${Math.round(metrics.reperfusionPercent)}%)</figcaption>
+              <figcaption><b>After</b> · final angiogram · mTICI ${escapeHtml(metrics.mticiGrade)} (${reperfusion}%)</figcaption>
             </figure>
           </div>
         </section>`
       : '';
 
+  // Plain names for the engine's benchmarks; the engine's own (clinical) name stays underneath.
+  const benchmarkNames: Record<string, string> = {
+    'Reperfusion Outcome (mTICI)': 'Blood flow restored',
+    'First-Pass Effect': 'Clot out on the first attempt',
+    'Fluoroscopy Time': 'X-ray time',
+    'Radiation Dose (DAP)': 'Dose',
+    'Iodine Contrast Volume': 'Contrast',
+    'Vessel Wall Safety & Haptics': 'Gentle on the artery',
+    'Control DSA Confirmation': 'Final angiogram',
+  };
+  const metCount = breakdown.categories.filter((c) => c.passed).length;
+
   const benchmarksRows = breakdown.categories
     .map(
       (c) => `<tr>
-        <td>${escapeHtml(c.label)}</td>
-        <td class="mono">${escapeHtml(c.value)}</td>
-        <td class="mono muted">${escapeHtml(c.benchmark)}</td>
-        <td class="${c.passed ? 'ok' : 'fail'}">${c.passed ? 'PASS' : 'REVIEW'}</td>
+        <td>${escapeHtml(benchmarkNames[c.label] ?? c.label)}${
+          benchmarkNames[c.label] ? `<div class="small muted">${escapeHtml(c.label)}</div>` : ''
+        }</td>
+        <td class="num">${escapeHtml(c.value)}</td>
+        <td class="muted">${escapeHtml(c.benchmark)}</td>
+        <td class="${c.passed ? 'ok' : 'fail'}">${c.passed ? '&#10003; Met' : '&#10005; Missed'}</td>
       </tr>`
     )
     .join('');
 
   const warningRows =
     metrics.warnings.length === 0
-      ? `<tr><td colspan="3" class="muted">No safety alerts or wall trauma events recorded.</td></tr>`
+      ? `<tr><td colspan="3" class="muted">A clean run: nothing was flagged.</td></tr>`
       : metrics.warnings
           .map(
             (w) => `<tr>
-              <td class="mono">T+${formatTime(w.timestampSec)}</td>
-              <td class="mono">${escapeHtml(w.code)}</td>
-              <td>${escapeHtml(w.message)}</td>
+              <td class="num nowrap">${formatTime(w.timestampSec)}</td>
+              <td>${escapeHtml(plainEvent(w.code, w.message))}</td>
+              <td class="small muted nowrap">${escapeHtml(w.code)}</td>
             </tr>`
           )
           .join('');
@@ -258,113 +336,143 @@ export function exportProcedureReportHtml(
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>NeuroVIST Clinical Procedure Note — ${escapeHtml(clinicalCase.occlusionLabel)}</title>
+<title>NeuroVIST results — ${escapeHtml(caseName)}</title>
 <style>
-  @page { size: letter; margin: 14mm; }
+  @page { size: auto; margin: 14mm; }
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; color: #0f172a; background: #fff; margin: 0; padding: 20px; font-size: 12px; line-height: 1.4; }
-  .wrap { max-width: 820px; margin: 0 auto; }
-  header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #1e3a5f; padding-bottom: 10px; margin-bottom: 14px; }
-  header h1 { margin: 0; font-size: 18px; color: #0f172a; letter-spacing: -0.01em; }
-  header .sub { font-size: 11px; color: #475569; margin-top: 2px; }
-  header .meta { text-align: right; font-family: ui-monospace, monospace; font-size: 10.5px; color: #475569; }
-  .banner { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; margin-bottom: 14px; }
-  .card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
-  .mtici { font-size: 24px; font-weight: 800; font-family: ui-monospace, monospace; color: #047857; }
-  .badge { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 10px; font-weight: 700; font-family: ui-monospace, monospace; border: 1px solid #94a3b8; color: #1e293b; margin-left: 6px; }
-  .badge.fpe { border-color: #059669; color: #047857; background: #ecfdf5; }
-  .badge.exam { border-color: #b45309; color: #92400e; background: #fffbeb; }
-  .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }
-  .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 9px; }
-  .kpi .k { font-size: 10px; text-transform: uppercase; color: #64748b; }
-  .kpi .v { font-size: 15px; font-weight: 700; font-family: ui-monospace, monospace; margin-top: 2px; }
-  .section { margin-bottom: 14px; page-break-inside: avoid; }
-  .section h2 { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #334155; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin: 0 0 8px 0; }
-  .dsa-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .dsa-card { margin: 0; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; background: #0b0f15; }
-  .dsa-card img { display: block; width: 100%; height: 210px; object-fit: contain; background: #0b0f15; }
-  .dsa-empty { height: 210px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 11px; }
-  .dsa-card figcaption { padding: 5px 8px; background: #f1f5f9; color: #334155; font-size: 10.5px; font-weight: 600; }
-  table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #e2e8f0; }
-  th { background: #f1f5f9; color: #334155; font-size: 10px; text-transform: uppercase; }
-  .mono { font-family: ui-monospace, monospace; }
-  .muted { color: #64748b; }
-  .ok { color: #047857; font-weight: 700; font-family: ui-monospace, monospace; }
-  .fail { color: #b91c1c; font-weight: 700; font-family: ui-monospace, monospace; }
-  footer { margin-top: 16px; border-top: 1px solid #cbd5e1; padding-top: 8px; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: #1b1b19; background: #fafaf8; margin: 0; padding: 32px 24px; font-size: 13px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding-bottom: 12px; border-bottom: 1px solid #deded9; }
+  .brand { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+  .brand span { color: #0b7a62; }
+  header .meta { font-size: 12px; color: #55554f; text-align: right; }
+  .verdict { display: flex; justify-content: space-between; align-items: flex-start; gap: 32px; padding: 24px 0 20px; }
+  .eyebrow { font-size: 12px; color: #55554f; }
+  h1 { margin: 4px 0 0; font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; }
+  .verdict .line { margin-top: 8px; color: #55554f; }
+  .verdict .line b { color: #1b1b19; font-weight: 600; }
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; margin-right: 6px; border: 1px solid #deded9; color: #1b1b19; background: #fff; }
+  .pill.good { border-color: #0b7a62; color: #0b7a62; }
+  .pill.bad { border-color: #b3261e; color: #b3261e; }
+  .pill.exam { border-color: #8a5a00; color: #8a5a00; }
+  .bar { margin-top: 12px; height: 6px; border-radius: 999px; background: #e9e9e4; overflow: hidden; max-width: 420px; }
+  .bar i { display: block; height: 100%; border-radius: 999px; background: #0b7a62; }
+  .bar.bad i { background: #b3261e; }
+  .note { margin-top: 10px; font-size: 12px; color: #8a5a00; }
+  .score { flex: none; text-align: right; }
+  .score .n { font-size: 40px; line-height: 1; font-weight: 600; letter-spacing: -0.02em; }
+  .score .n small { font-size: 14px; font-weight: 400; color: #55554f; letter-spacing: 0; }
+  .score .g { margin-top: 6px; font-weight: 600; }
+  .score .s { font-size: 12px; color: #55554f; }
+  .kpis { display: grid; grid-template-columns: repeat(6, 1fr); border-top: 1px solid #deded9; border-bottom: 1px solid #deded9; margin-bottom: 24px; }
+  .kpi { padding: 12px 12px 12px 0; }
+  .kpi + .kpi { padding-left: 12px; border-left: 1px solid #deded9; }
+  .kpi .k { font-size: 12px; color: #55554f; }
+  .kpi .v { font-size: 18px; font-weight: 600; margin-top: 2px; white-space: nowrap; }
+  .kpi .v small { font-size: 12px; font-weight: 400; color: #55554f; }
+  .section { margin-bottom: 24px; page-break-inside: avoid; break-inside: avoid; }
+  .section h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .section h2 span { font-size: 12px; font-weight: 400; color: #55554f; }
+  .dsa-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .dsa-card { margin: 0; }
+  .dsa-card img { display: block; width: 100%; height: 230px; object-fit: contain; background: #000; border-radius: 8px; }
+  .dsa-empty { height: 230px; display: flex; align-items: center; justify-content: center; color: #55554f; font-size: 12px; border: 1px dashed #deded9; border-radius: 8px; }
+  .dsa-card figcaption { padding-top: 6px; color: #55554f; font-size: 12px; }
+  .dsa-card figcaption b { color: #1b1b19; font-weight: 600; }
+  .chart { border: 1px solid #deded9; border-radius: 8px; background: #fff; padding: 8px 4px 4px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 12px; color: #55554f; }
+  .legend i { display: inline-block; vertical-align: middle; margin-right: 6px; }
+  .legend .l-force { width: 16px; border-top: 2px solid #1b1b19; }
+  .legend .l-band { width: 16px; height: 9px; background: rgba(11,122,98,0.18); border-radius: 2px; }
+  .legend .l-stretch { width: 16px; border-top: 1.5px dashed #55554f; }
+  .legend .l-limit { width: 16px; border-top: 1px solid #b3261e; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 12px 7px 0; border-bottom: 1px solid #deded9; vertical-align: top; }
+  th:last-child, td:last-child { padding-right: 0; }
+  th { font-size: 12px; font-weight: 500; color: #55554f; }
+  .num { font-weight: 600; }
+  .small { font-size: 11px; }
+  .muted { color: #55554f; font-weight: 400; }
+  .nowrap { white-space: nowrap; }
+  .ok { color: #0b7a62; font-weight: 600; white-space: nowrap; }
+  .fail { color: #b3261e; font-weight: 600; white-space: nowrap; }
+  footer { margin-top: 8px; padding-top: 10px; border-top: 1px solid #deded9; font-size: 11px; color: #55554f; display: flex; justify-content: space-between; gap: 16px; }
+  @media print { body { padding: 0; background: #fff; } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div>
-      <h1>NeuroVIST Neuro-Interventional Procedure Note</h1>
-      <div class="sub">Mechanical Thrombectomy Clinical Proficiency &amp; Dosimetry Report</div>
-    </div>
-    <div class="meta">
-      <div>Generated: ${escapeHtml(nowIso)}</div>
-      <div>${escapeHtml(clinicalCase.datasetSource ?? 'NeuroVIST Vascular Twin Suite')}</div>
-    </div>
+    <div class="brand">Neuro<span>VIST</span> · Results</div>
+    <div class="meta">${escapeHtml(nowIso)} · ${escapeHtml(source)}</div>
   </header>
 
-  <div class="banner">
-    <div class="card">
-      <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:600">Patient &amp; Target Occlusion</div>
-      <div style="font-size:14px;font-weight:700;margin-top:2px">${escapeHtml(clinicalCase.title)}</div>
-      <div style="margin-top:3px;color:#334155">
-        ${clinicalCase.patientAge}${clinicalCase.patientSex} · NIHSS ${clinicalCase.nihss} · ASPECTS ${clinicalCase.aspectsScore} · ${escapeHtml(clinicalCase.occlusionLabel)}
-        ${reportData.examModeUsed ? '<span class="badge exam">BLIND EXAM</span>' : ''}
+  <div class="verdict">
+    <div>
+      <div class="eyebrow">${escapeHtml(caseName)} · ${escapeHtml(patientPhrase(clinicalCase.patientAge, clinicalCase.patientSex))} · NIHSS ${clinicalCase.nihss} · ASPECTS ${clinicalCase.aspectsScore}</div>
+      <h1>${escapeHtml(outcome.plain)}</h1>
+      <div class="line">
+        <span class="pill ${outcome.success ? 'good' : 'bad'}">mTICI ${escapeHtml(metrics.mticiGrade)}</span>${
+          fpe ? '<span class="pill good">First attempt</span>' : ''
+        }${reportData.examModeUsed ? '<span class="pill exam">Exam mode</span>' : ''}
+        ${escapeHtml(outcome.clinical)} · <b>${reperfusion}%</b> of the blocked territory is flowing again
       </div>
-      ${clinicalCase.anatomyVariantNote ? `<div style="margin-top:3px;font-size:10.5px;color:#475569">${escapeHtml(clinicalCase.anatomyVariantNote)}</div>` : ''}
+      <div class="bar${outcome.success ? '' : ' bad'}"><i style="width:${reperfusion}%"></i></div>
+      ${
+        metrics.controlDsaPerformed
+          ? ''
+          : '<div class="note">No final angiogram was taken, so the result is unconfirmed.</div>'
+      }
     </div>
-    <div class="card">
-      <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:600">Angiographic Outcome</div>
-      <div style="display:flex;align-items:center;margin-top:2px">
-        <span class="mtici">mTICI ${escapeHtml(metrics.mticiGrade)}</span>
-        ${fpe ? '<span class="badge fpe">FIRST-PASS EFFECT</span>' : ''}
-      </div>
-      <div style="margin-top:3px;color:#334155">
-        Reperfusion: <b>${Math.round(metrics.reperfusionPercent)}%</b> · Proficiency: <b>${score}/100 (${escapeHtml(breakdown.grade)})</b>
-      </div>
+    <div class="score">
+      <div class="n">${score}<small> / 100</small></div>
+      <div class="g">${escapeHtml(gradePlain)}</div>
+      <div class="s">Score · grade ${escapeHtml(gradeLetter)}</div>
     </div>
   </div>
 
   <div class="kpis">
-    <div class="kpi"><div class="k">Groin-Reperf</div><div class="v">${formatTime(metrics.procedureElapsedSec)}</div></div>
-    <div class="kpi"><div class="k">Fluoro Time</div><div class="v">${formatTime(metrics.fluoroTimeSec)}</div></div>
-    <div class="kpi"><div class="k">DAP Dose</div><div class="v">${Math.round(metrics.dapMgyCm2)}</div></div>
-    <div class="kpi"><div class="k">Contrast</div><div class="v">${metrics.contrastUsedMl.toFixed(1)} mL</div></div>
-    <div class="kpi"><div class="k">Passes</div><div class="v">${metrics.passesAttempted}</div></div>
-    <div class="kpi"><div class="k">Peak Force</div><div class="v">${metrics.peakForceN.toFixed(1)} N</div></div>
+    <div class="kpi"><div class="k">Attempts</div><div class="v">${metrics.passesAttempted}</div></div>
+    <div class="kpi"><div class="k">Total time</div><div class="v">${formatTime(metrics.procedureElapsedSec)}</div></div>
+    <div class="kpi"><div class="k">X-ray time</div><div class="v">${formatTime(metrics.fluoroTimeSec)}</div></div>
+    <div class="kpi"><div class="k">Dose</div><div class="v">${Math.round(metrics.dapMgyCm2).toLocaleString('en-US')} <small>mGy·cm²</small></div></div>
+    <div class="kpi"><div class="k">Contrast</div><div class="v">${metrics.contrastUsedMl.toFixed(1)} <small>mL</small></div></div>
+    <div class="kpi"><div class="k">Peak force</div><div class="v">${metrics.peakForceN.toFixed(1)} <small>N</small></div></div>
   </div>
 
   ${dsaImagesHtml}
 
   <section class="section">
-    <h2>Force &amp; Vessel Shift Timeline vs. Attending Optimal Envelope (1.2–6.2 N)</h2>
-    ${buildPrintableTimelineSvg(reportData.timeline, metrics.procedureElapsedSec)}
-  </section>
-
-  <section class="section">
-    <h2>Clinical Proficiency Benchmarks</h2>
+    <h2>Benchmarks <span>${metCount} of ${breakdown.categories.length} met</span></h2>
     <table>
-      <thead><tr><th>Criterion</th><th>Measured</th><th>Benchmark</th><th>Status</th></tr></thead>
+      <thead><tr><th>Benchmark</th><th>Your result</th><th>Target</th><th>Outcome</th></tr></thead>
       <tbody>${benchmarksRows}</tbody>
     </table>
   </section>
 
   <section class="section">
-    <h2>Procedural &amp; Safety Event Log</h2>
+    <h2>Force trace <span>Force at the device tip and artery stretch over time</span></h2>
+    <div class="chart">${buildPrintableTimelineSvg(reportData.timeline, metrics.procedureElapsedSec)}</div>
+    <div class="legend">
+      <span><i class="l-force"></i>Your force</span>
+      <span><i class="l-band"></i>Expert range, 1.2–6.2 N</span>
+      <span><i class="l-limit"></i>Too much force above 15 N</span>
+      <span><i class="l-stretch"></i>Artery stretch (right axis)</span>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>What happened <span>${metrics.warnings.length} ${metrics.warnings.length === 1 ? 'event' : 'events'}</span></h2>
     <table>
-      <thead><tr><th>Time</th><th>Code</th><th>Clinical Message</th></tr></thead>
+      <thead><tr><th>Time</th><th>Event</th><th>Code</th></tr></thead>
       <tbody>${warningRows}</tbody>
     </table>
   </section>
 
   <footer>
-    <span>NeuroVIST · Vascular Twin® + VIST® G7 Research Simulator</span>
-    <span>Educational &amp; simulation record — not for diagnostic patient charting</span>
+    <span>NeuroVIST thrombectomy simulator${clinicalCase.anatomyVariantNote ? ` · ${escapeHtml(clinicalCase.anatomyVariantNote)}` : ''}</span>
+    <span>Training record from a simulation. Not a patient record.</span>
   </footer>
 </div>
 </body>

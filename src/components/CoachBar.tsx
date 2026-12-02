@@ -94,7 +94,7 @@ export function CoachBar({ coach, onAction, onDismiss, className }: CoachBarProp
     <section
       aria-label="Guidance"
       className={cx(
-        'nv-card relative flex h-16 shrink-0 select-none items-center gap-4 overflow-hidden pl-[18px] pr-3',
+        'nv-card relative flex h-[64px] shrink-0 select-none items-center gap-4 overflow-hidden pl-[18px] pr-3',
         className
       )}
       // A click on the bar must never leave a focused button behind: Space and Enter belong to
@@ -136,6 +136,13 @@ export function CoachBar({ coach, onAction, onDismiss, className }: CoachBarProp
           </span>
         ) : null}
 
+        {/* Before the buttons, so the primary button never moves when a notice comes or goes. */}
+        {dismissible && onDismiss ? (
+          <IconButton label="Dismiss" onClick={onDismiss}>
+            <X className="h-4 w-4" aria-hidden="true" />
+          </IconButton>
+        ) : null}
+
         {secondaryAction ? (
           <Button
             variant="ghost"
@@ -155,12 +162,6 @@ export function CoachBar({ coach, onAction, onDismiss, className }: CoachBarProp
           >
             {action.label}
           </Button>
-        ) : null}
-
-        {dismissible && onDismiss ? (
-          <IconButton label="Dismiss" onClick={onDismiss}>
-            <X className="h-4 w-4" aria-hidden="true" />
-          </IconButton>
         ) : null}
       </div>
 

@@ -201,16 +201,24 @@ function formatShift(v: number): string {
 
 /** Engine status strings → plain words (the raw string stays in the tooltip). */
 function plainPhysics(raw: string): string {
-  if (/wasm/i.test(raw)) return 'accelerated';
+  if (/wasm|webassembly/i.test(raw)) return 'fast';
   if (/javascript/i.test(raw)) return 'standard';
-  return raw.toLowerCase();
+  return withoutBrackets(raw);
 }
 
 function plainXrayEngine(raw: string): string {
-  if (/^gpu/i.test(raw)) return 'graphics card';
-  if (/^cpu/i.test(raw)) return 'processor (slower)';
-  return raw.toLowerCase();
+  if (/^(gpu|graphics)/i.test(raw)) return 'graphics card';
+  if (/^(cpu|processor)/i.test(raw)) return 'processor (slower)';
+  return withoutBrackets(raw);
 }
+
+/** "Fast (WebAssembly)" → "fast": the technical name stays in the tooltip. */
+function withoutBrackets(raw: string): string {
+  return raw.replace(/\s*\(.*\)\s*$/, '').toLowerCase();
+}
+
+/** "X-ray" that never breaks across two lines (word joiners around the hyphen). */
+const XRAY = 'X\u2060-\u2060ray';
 
 /* -------------------------------------------------------------------------- */
 /* Local building blocks                                                       */
@@ -493,7 +501,7 @@ export const MorePanel: React.FC<MorePanelProps> = ({
           ]}
         />
         {lateralHidden ? (
-          <Note>The lateral X-ray is not on screen. Pick a two X-rays layout above to see it.</Note>
+          <Note>{`The lateral ${XRAY} is not on screen. Pick a layout with two ${XRAY}s above to see it.`}</Note>
         ) : null}
 
         <div className="space-y-2">
@@ -637,9 +645,9 @@ export const MorePanel: React.FC<MorePanelProps> = ({
   const doseWord = psdHigh ? 'High' : psdWarn ? 'Rising' : 'Low';
   const doseAwayFrom = (simState.skinDose?.hotspotLaoRaoDeg ?? 0) >= 0 ? 'RAO' : 'LAO';
   const doseAdvice = psdHigh
-    ? `Skin dose is high in one spot. Tilt the frontal X-ray about 20° toward ${doseAwayFrom}, narrow the beam and take fewer angiograms.`
+    ? `Skin dose is high in one spot. Tilt the frontal ${XRAY} about 20° toward ${doseAwayFrom}, narrow the beam and take fewer angiograms.`
     : psdWarn
-      ? `Skin dose is building up in one spot. Tilt the frontal X-ray about 15° toward ${doseAwayFrom}, or narrow the beam.`
+      ? `Skin dose is building up in one spot. Tilt the frontal ${XRAY} about 15° toward ${doseAwayFrom}, or narrow the beam.`
       : 'Changing the angle now and then and narrowing the beam keeps skin dose low.';
 
   const imagingTab = (
@@ -680,6 +688,9 @@ export const MorePanel: React.FC<MorePanelProps> = ({
             onChange={(e) => {
               onChangeContrastSource(e.target.value as ContrastSource);
               e.currentTarget.blur();
+            }}
+            onKeyUp={(e) => {
+              if (e.key === 'Escape') e.currentTarget.blur();
             }}
           >
             {CONTRAST_SOURCES.map((s) => (
@@ -753,7 +764,7 @@ export const MorePanel: React.FC<MorePanelProps> = ({
           >
             {spinMode === '3dra' ? 'Spinning…' : '3D spin — find the best angle'}
           </Button>
-          <Note>The X-ray arm sweeps around the head, then sets the frontal X-ray to the clearest angle.</Note>
+          <Note>{`The ${XRAY} arm sweeps around the head, then sets the frontal ${XRAY} to the clearest angle.`}</Note>
         </div>
         <div className="space-y-1.5">
           <Button
@@ -956,7 +967,7 @@ export const MorePanel: React.FC<MorePanelProps> = ({
         />
         <SwitchRow
           label="Precision controls"
-          hint="Adds a speed lever, small-step buttons and a manual X-ray pedal to the dock"
+          hint={`Adds a speed lever, small-step buttons and a manual ${XRAY} pedal to the dock`}
           checked={precision}
           onChange={() => onTogglePrecision()}
         />

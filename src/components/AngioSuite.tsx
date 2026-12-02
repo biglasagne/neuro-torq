@@ -86,6 +86,8 @@ export interface AngioSuiteProps {
   onExitToCases: () => void;
   /** Start the demo as soon as the screen opens ("Watch demo" on the Cases screen). */
   startWithDemo?: boolean;
+  /** Freeze the simulation and its clock (while Results is open on top of this screen). */
+  paused?: boolean;
   audioEnabled: boolean;
   onToggleAudio: () => void;
   usbRig?: UsbRigInfo;
@@ -132,6 +134,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
   onOpenHelp,
   onExitToCases,
   startWithDemo,
+  paused = false,
   audioEnabled,
   onToggleAudio,
   usbRig,
@@ -191,6 +194,9 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
 
   const clinicalCaseRef = useRef<ClinicalCase>(clinicalCase);
   clinicalCaseRef.current = clinicalCase;
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   const onSimStateChangeRef = useRef(onSimStateChange);
   onSimStateChangeRef.current = onSimStateChange;
@@ -759,6 +765,11 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
         e.preventDefault();
       }
 
+      // Space is the X-ray pedal. A button that still has focus must not be "clicked" by it.
+      if (e.code === 'Space' && document.activeElement instanceof HTMLButtonElement) {
+        document.activeElement.blur();
+      }
+
       // Space, W, S, X or Esc leave the replay and go back to the live X-ray
       if (
         cineReplayIndexRef.current !== null &&
@@ -907,7 +918,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
         setCineRunId((id) => id + 1);
       }
 
-      if (current.running) {
+      if (current.running && !pausedRef.current) {
         const clampedTotalSec = Math.min(MAX_FRAME_ELAPSED_SEC, elapsedSec);
         const substeps = Math.max(1, Math.ceil(clampedTotalSec / MAX_SUBSTEP_SEC));
         const subDtSec = clampedTotalSec / substeps;
@@ -1160,7 +1171,19 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
         }
       }
 
-      audioEngineRef.current?.update(simStateRef.current, nowMs);
+      // While paused (Results is open) the X-ray and pump hum fade out with the picture frozen
+      const heard = simStateRef.current;
+      audioEngineRef.current?.update(
+        pausedRef.current
+          ? {
+              ...heard,
+              fluoroPedalDown: false,
+              contrast: { ...heard.contrast, dsaActive: false },
+              coaxial: { ...heard.coaxial, aspirationPumpOn: false },
+            }
+          : heard,
+        nowMs
+      );
 
       rafId = window.requestAnimationFrame(tick);
     };
@@ -1513,7 +1536,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
       {inCineReview && activeCineFrame && (
         <section
           aria-label="Replay"
-          className="nv-card nv-rise mx-2 mt-2 flex h-11 shrink-0 select-none items-center gap-3 pl-2 pr-2"
+          className="nv-card nv-rise mx-2 mt-2 flex h-[44px] shrink-0 select-none items-center gap-3 px-2"
           onMouseDown={(e) => {
             // Buttons never keep focus (the scrubber must, or it could not be dragged).
             if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
@@ -1540,7 +1563,7 @@ export const AngioSuite: React.FC<AngioSuiteProps> = ({
             </IconButton>
           </div>
 
-          <span className="w-[232px] shrink-0 whitespace-nowrap text-13 text-ink-2">
+          <span className="min-w-[204px] shrink-0 whitespace-nowrap text-13 text-ink-2">
             Frame <span className="font-medium text-ink-1">{clampedCineIdx + 1}</span> of{' '}
             {cineFrames.length} · {activeCineFrame.elapsedSec.toFixed(1)} s ·{' '}
             {REPLAY_PHASE_WORD[activeCineFrame.phase]}
@@ -1689,7 +1712,7 @@ type PhaseDisplay = 'full' | 'current' | 'dots';
 const TOP_BAR_PADDING_PX = 24;
 const TOP_BAR_GAP_PX = 16;
 /** Room the phase progress needs in each display mode (measured, with a little slack). */
-const PHASES_FULL_PX = 510;
+const PHASES_FULL_PX = 518;
 const PHASES_CURRENT_PX = 284;
 const PHASES_DOTS_PX = 232;
 
@@ -1719,7 +1742,7 @@ function PhaseProgress({ coach, display }: { coach: CoachState; display: PhaseDi
             <span
               aria-hidden="true"
               className={cx(
-                'flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-12 font-medium',
+                'flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-12 font-medium',
                 done
                   ? 'bg-surface-3 text-accent'
                   : current
@@ -1783,7 +1806,7 @@ function FlowChartCard({ summary, onHide }: { summary: IflowAnalysisSummary; onH
 
   return (
     <div
-      className="nv-popover nv-rise absolute bottom-4 right-4 z-20 w-[288px] select-none p-4"
+      className="nv-popover nv-rise absolute bottom-12 right-4 z-20 w-[288px] select-none p-4"
       onMouseDown={(e) => e.preventDefault()}
     >
       <div className="flex items-center justify-between gap-2">

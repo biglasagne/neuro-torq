@@ -5,7 +5,7 @@
  * Actions (take pictures, treat). Everything else lives in the More panel.
  * The coach points at a control here by passing its `CoachTarget` in `highlight`.
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -16,11 +16,16 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
-} from 'lucide-react';
-import type { ClinicalCase, DeviceId, SimulationState, VesselNode } from '../types/simulation';
-import { ACTION_META, DEVICE_META, DEVICE_ORDER } from '../data/glossary';
-import type { CoachTarget } from './procedureTypes';
-import { Button, Kbd, SectionLabel, cx } from './ui';
+} from "lucide-react";
+import type {
+  ClinicalCase,
+  DeviceId,
+  SimulationState,
+} from "../types/simulation";
+import { ACTION_META, DEVICE_META, DEVICE_ORDER } from "../data/glossary";
+import { ANGIOGRAM_INJECT_SEC, branchHintFor, routeToClotNames } from "../engine/coach";
+import type { CoachTarget } from "./procedureTypes";
+import { Button, Kbd, SectionLabel, cx } from "./ui";
 
 export interface VistControlDeckProps {
   clinicalCase: ClinicalCase;
@@ -66,41 +71,54 @@ const FORCE_HAZARD_N = 15;
 
 /** Where a long device name may break when its button is narrow (soft hyphen). */
 const DEVICE_NAME_BREAKS: Partial<Record<DeviceId, string>> = {
-  microcatheter: 'Micro\u00ADcatheter',
+  microcatheter: "Micro\u00ADcatheter",
 };
 
-const CARD = 'nv-card flex min-h-0 min-w-0 flex-col p-3';
-const CARD_HEADER = 'h-5 shrink-0';
+// The root font size is 14px, so Tailwind's rem utilities are not on the 4px grid here:
+// every size that matters in the dock is written in literal pixels.
+const CARD = "nv-card flex min-h-0 min-w-0 flex-col p-[12px]";
+const CARD_HEADER = "h-[20px] shrink-0";
+const CARD_BODY_GAP = "mt-[6px]";
 
-function tooltip(meta: { hint: string; clinical: string }, extra?: string): string {
-  return `${meta.hint}${extra ? ` ${extra}` : ''} (${meta.clinical})`;
+/**
+ * The coach's "press this next" look. On top of the shared `nv-next` pulse, the control's key
+ * cap turns mint, so it cannot be mistaken for a control that is merely switched on.
+ */
+const NEXT = "nv-next [&_.nv-kbd]:bg-accent [&_.nv-kbd]:text-on-accent";
+
+function tooltip(
+  meta: { hint: string; clinical: string },
+  extra?: string,
+): string {
+  return `${meta.hint}${extra ? ` ${extra}` : ""} (${meta.clinical})`;
 }
 
 /* -------------------------------------------------------------------------- */
 /* Held-key mirror: the dock button lights up while its key is down            */
 /* -------------------------------------------------------------------------- */
 
-type HeldKey = 'advance' | 'retract' | 'steerLeft' | 'steerRight' | 'contrast' | 'xray';
+type HeldKey =
+  "advance" | "retract" | "steerLeft" | "steerRight" | "contrast" | "xray";
 
 const NO_KEYS: ReadonlySet<HeldKey> = new Set<HeldKey>();
 
 function heldKeyFor(e: KeyboardEvent): HeldKey | null {
-  if (e.code === 'Space') return 'xray';
+  if (e.code === "Space") return "xray";
   switch (e.key.toLowerCase()) {
-    case 'w':
-    case 'arrowup':
-      return 'advance';
-    case 's':
-    case 'arrowdown':
-      return 'retract';
-    case 'a':
-    case 'arrowleft':
-      return 'steerLeft';
-    case 'd':
-    case 'arrowright':
-      return 'steerRight';
-    case 'c':
-      return 'contrast';
+    case "w":
+    case "arrowup":
+      return "advance";
+    case "s":
+    case "arrowdown":
+      return "retract";
+    case "a":
+    case "arrowleft":
+      return "steerLeft";
+    case "d":
+    case "arrowright":
+      return "steerRight";
+    case "c":
+      return "contrast";
     default:
       return null;
   }
@@ -109,7 +127,12 @@ function heldKeyFor(e: KeyboardEvent): HeldKey | null {
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
 }
 
 /** Purely visual: which hold keys are down right now (the parent owns what they do). */
@@ -118,7 +141,8 @@ function useHeldKeys(): ReadonlySet<HeldKey> {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target))
+        return;
       const key = heldKeyFor(e);
       if (!key) return;
       setHeld((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
@@ -135,13 +159,13 @@ function useHeldKeys(): ReadonlySet<HeldKey> {
     };
     const onBlur = () => setHeld((prev) => (prev.size === 0 ? prev : NO_KEYS));
 
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
   }, []);
 
@@ -152,20 +176,19 @@ function useHeldKeys(): ReadonlySet<HeldKey> {
 /* Hold button                                                                 */
 /* -------------------------------------------------------------------------- */
 
-interface HoldButtonProps
-  extends Omit<
-    React.ButtonHTMLAttributes<HTMLButtonElement>,
-    | 'onClick'
-    | 'onPointerDown'
-    | 'onPointerUp'
-    | 'onPointerCancel'
-    | 'onPointerLeave'
-    | 'onLostPointerCapture'
-    | 'onKeyDown'
-    | 'onKeyUp'
-    | 'onBlur'
-    | 'onContextMenu'
-  > {
+interface HoldButtonProps extends Omit<
+  React.ButtonHTMLAttributes<HTMLButtonElement>,
+  | "onClick"
+  | "onPointerDown"
+  | "onPointerUp"
+  | "onPointerCancel"
+  | "onPointerLeave"
+  | "onLostPointerCapture"
+  | "onKeyDown"
+  | "onKeyUp"
+  | "onBlur"
+  | "onContextMenu"
+> {
   onHoldStart: () => void;
   /** `committed` is true for a normal release and false when the press was interrupted. */
   onHoldEnd: (committed: boolean) => void;
@@ -179,16 +202,23 @@ interface HoldButtonProps
  * exactly once: on pointer up, pointer cancel, lost capture, window blur or unmount.
  * Its size never depends on the pressed state. Enter works as a hold for keyboard users.
  */
-function HoldButton({ onHoldStart, onHoldEnd, held, className, children, ...rest }: HoldButtonProps) {
+function HoldButton({
+  onHoldStart,
+  onHoldEnd,
+  held,
+  className,
+  children,
+  ...rest
+}: HoldButtonProps) {
   // Pointer id of the press in progress, 'key' for an Enter hold, null when idle.
-  const sourceRef = useRef<number | 'key' | null>(null);
+  const sourceRef = useRef<number | "key" | null>(null);
   const startRef = useRef(onHoldStart);
   startRef.current = onHoldStart;
   const endRef = useRef(onHoldEnd);
   endRef.current = onHoldEnd;
   const [pressed, setPressed] = useState(false);
 
-  const begin = (source: number | 'key'): boolean => {
+  const begin = (source: number | "key"): boolean => {
     if (sourceRef.current !== null) return false;
     sourceRef.current = source;
     setPressed(true);
@@ -207,9 +237,9 @@ function HoldButton({ onHoldStart, onHoldEnd, held, className, children, ...rest
 
   useEffect(() => {
     const onWindowBlur = () => finishRef.current(false);
-    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener("blur", onWindowBlur);
     return () => {
-      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener("blur", onWindowBlur);
       if (sourceRef.current !== null) {
         sourceRef.current = null;
         endRef.current(false);
@@ -221,9 +251,13 @@ function HoldButton({ onHoldStart, onHoldEnd, held, className, children, ...rest
     <button
       type="button"
       {...rest}
-      className={cx('nv-btn touch-none', (pressed || held) && '!bg-line-strong', className)}
+      className={cx(
+        "nv-btn touch-none",
+        (pressed || held) && "!bg-line-strong",
+        className,
+      )}
       onPointerDown={(e) => {
-        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (e.pointerType === "mouse" && e.button !== 0) return;
         if (!begin(e.pointerId)) return;
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -242,21 +276,24 @@ function HoldButton({ onHoldStart, onHoldEnd, held, className, children, ...rest
       }}
       onPointerLeave={(e) => {
         // With capture the pointer never "leaves"; this only matters if capture failed.
-        if (sourceRef.current === e.pointerId && !e.currentTarget.hasPointerCapture(e.pointerId)) {
+        if (
+          sourceRef.current === e.pointerId &&
+          !e.currentTarget.hasPointerCapture(e.pointerId)
+        ) {
           finish(false);
         }
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' && !e.repeat) {
+        if (e.key === "Enter" && !e.repeat) {
           e.preventDefault();
-          begin('key');
+          begin("key");
         }
       }}
       onKeyUp={(e) => {
-        if (e.key === 'Enter' && sourceRef.current === 'key') finish(true);
+        if (e.key === "Enter" && sourceRef.current === "key") finish(true);
       }}
       onBlur={() => {
-        if (sourceRef.current === 'key') finish(false);
+        if (sourceRef.current === "key") finish(false);
       }}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -269,7 +306,8 @@ function HoldButton({ onHoldStart, onHoldEnd, held, className, children, ...rest
 /* Action button face: label + key cap, with an optional state line underneath  */
 /* -------------------------------------------------------------------------- */
 
-const ACTION_BUTTON = 'h-auto min-w-0 flex-col items-stretch justify-center !gap-0 px-2.5 text-left';
+const ACTION_BUTTON =
+  "h-auto min-w-0 flex-col items-stretch justify-center !gap-0 px-[10px] text-left";
 
 function ActionFace({
   label,
@@ -286,12 +324,24 @@ function ActionFace({
 }) {
   return (
     <>
-      <span className="relative flex w-full items-center justify-between gap-1.5">
-        <span className={cx('min-w-0 truncate text-13 font-medium leading-5', labelClass)}>{label}</span>
+      <span className="relative flex w-full items-center justify-between gap-[6px]">
+        <span
+          className={cx(
+            "min-w-0 truncate text-13 font-medium leading-[20px]",
+            labelClass,
+          )}
+        >
+          {label}
+        </span>
         <Kbd>{shortcut}</Kbd>
       </span>
       {state ? (
-        <span className={cx('relative w-full truncate text-12 font-normal leading-4', stateClass ?? 'text-ink-2')}>
+        <span
+          className={cx(
+            "relative w-full truncate text-12 font-normal leading-[16px]",
+            stateClass ?? "text-ink-2",
+          )}
+        >
           {state}
         </span>
       ) : null}
@@ -330,13 +380,14 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
   const graph = clinicalCase.graph;
   const activeId = coaxial.activeDevice;
   const activeDev = coaxial.devices[activeId];
-  const wireActive = activeId === 'microwire';
-  const aspActive = activeId === 'aspiration';
+  const wireActive = activeId === "microwire";
+  const aspActive = activeId === "aspiration";
   const steerActive = wireActive || aspActive;
   const isExam = Boolean(simState.examMode);
 
   const heldKeys = useHeldKeys();
-  const isNext = (target: CoachTarget): boolean => Boolean(highlight?.includes(target));
+  const isNext = (target: CoachTarget): boolean =>
+    Boolean(highlight?.includes(target));
 
   /* ---------- Steering: tap (<180 ms) = crisp 15° nudge, hold = smooth spin ---------- */
 
@@ -349,12 +400,14 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
 
   useEffect(() => {
     return () => {
-      if (steerPressRef.current?.timer != null) window.clearTimeout(steerPressRef.current.timer);
+      if (steerPressRef.current?.timer != null)
+        window.clearTimeout(steerPressRef.current.timer);
     };
   }, []);
 
   const handleSteerDown = (dir: -1 | 1) => {
-    if (steerPressRef.current?.timer != null) window.clearTimeout(steerPressRef.current.timer);
+    if (steerPressRef.current?.timer != null)
+      window.clearTimeout(steerPressRef.current.timer);
     const rec = {
       dir,
       downAt: performance.now(),
@@ -375,7 +428,12 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
     if (rec?.timer != null) window.clearTimeout(rec.timer);
     if (rec?.holding) {
       onSetManualTorqueSpeed(0);
-    } else if (commitTap && rec && rec.dir === dir && performance.now() - rec.downAt < STEER_TAP_MS) {
+    } else if (
+      commitTap &&
+      rec &&
+      rec.dir === dir &&
+      performance.now() - rec.downAt < STEER_TAP_MS
+    ) {
       onRotateTorqueDelta(dir * STEER_TAP_DEG);
     } else {
       onSetManualTorqueSpeed(0);
@@ -391,7 +449,14 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
     const svg = dialRef.current;
     if (!svg) return null;
     const r = svg.getBoundingClientRect();
-    return (Math.atan2(clientY - (r.top + r.height / 2), clientX - (r.left + r.width / 2)) * 180) / Math.PI;
+    return (
+      (Math.atan2(
+        clientY - (r.top + r.height / 2),
+        clientX - (r.left + r.width / 2),
+      ) *
+        180) /
+      Math.PI
+    );
   };
 
   const releaseDial = () => {
@@ -436,25 +501,34 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
   const forceHazard = activeDev.buckling || forceN >= FORCE_HAZARD_N;
   const forceCaution = !forceHazard && forceN >= FORCE_CAUTION_N;
   const forceFill = cx(
-    'h-full rounded-full transition-[width] duration-75',
-    forceHazard ? 'bg-danger nv-alarm' : forceCaution ? 'bg-warn' : 'bg-ink-3'
+    "h-full rounded-full transition-[width] duration-75",
+    forceHazard ? "bg-danger nv-alarm" : forceCaution ? "bg-warn" : "bg-ink-3",
   );
   const forceWidth = `${Math.max(2, (forceN / FORCE_MAX_N) * 100)}%`;
 
   /* ---------- Suction and stent states ---------- */
 
   const vacuumAbs = Math.min(29, Math.abs(coaxial.vacuumInHg));
-  const pulsed = (coaxial.aspirationMode ?? 'static') === 'cyclic';
-  const ingestPct = Math.round(Math.max(0, Math.min(1, coaxial.clotIngestionFrac ?? 0)) * 100);
-  const clotStuck = coaxial.aspirationPumpOn && Boolean(coaxial.aspirationRimLocked) && !pulsed;
+  const pulsed = (coaxial.aspirationMode ?? "static") === "cyclic";
+  const ingestPct = Math.round(
+    Math.max(0, Math.min(1, coaxial.clotIngestionFrac ?? 0)) * 100,
+  );
+  const clotStuck =
+    coaxial.aspirationPumpOn && Boolean(coaxial.aspirationRimLocked) && !pulsed;
   const clotCaptured =
-    coaxial.aspirationPumpOn && !clotStuck && (ingestPct >= 95 || (vacuumAbs >= 24 && ingestPct <= 8));
-  const showPulsed = coaxial.aspirationPumpOn && Boolean(onToggleAspirationMode);
+    coaxial.aspirationPumpOn &&
+    !clotStuck &&
+    (ingestPct >= 95 || (vacuumAbs >= 24 && ingestPct <= 8));
+  const showPulsed =
+    coaxial.aspirationPumpOn && Boolean(onToggleAspirationMode);
 
-  const gripPct = Math.round(Math.max(0, Math.min(1, coaxial.stentIntegration)) * 100);
+  const gripPct = Math.round(
+    Math.max(0, Math.min(1, coaxial.stentIntegration)) * 100,
+  );
   const stentDeployed = coaxial.stentrieverDeployed > 0.5;
-  const clotRemoved = thrombus.status === 'extracted';
-  const showFirmGrip = stentDeployed && !clotRemoved && Boolean(onTogglePushFluff);
+  const clotRemoved = thrombus.status === "extracted";
+  const showFirmGrip =
+    stentDeployed && !clotRemoved && Boolean(onTogglePushFluff);
   const firmGripOn = Boolean(coaxial.stentPushFluff);
 
   // Is the microcatheter across (or right at) the clot, so the stent can open inside it?
@@ -466,7 +540,7 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
     const dist3d = Math.hypot(
       mcDev.tipPosition.x - clotAnchorNode.position.x,
       mcDev.tipPosition.y - clotAnchorNode.position.y,
-      mcDev.tipPosition.z - clotAnchorNode.position.z
+      mcDev.tipPosition.z - clotAnchorNode.position.z,
     );
     const crossedOnBranch =
       mcDev.pathNodeIds.includes(thrombus.anchorNodeId) ||
@@ -475,65 +549,52 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
     stentReady = dist3d <= 14 || crossedOnBranch;
   }
 
-  let stentState = 'Cross the clot first';
-  let stentStateClass = 'text-ink-3';
+  let stentState = "Cross the clot first";
+  let stentStateClass = "text-ink-3";
   let stentMuted = !stentDeployed;
   if (clotRemoved) {
-    stentState = 'Clot removed';
-    stentStateClass = 'text-accent';
+    stentState = "Clot removed";
+    stentStateClass = "text-accent";
   } else if (stentDeployed && gripPct >= 85) {
-    stentState = 'Gripped — pull back';
-    stentStateClass = 'text-accent';
+    stentState = "Gripped — pull back";
+    stentStateClass = "text-accent";
   } else if (stentDeployed) {
     stentState = `Gripping ${gripPct}%`;
-    stentStateClass = 'text-ink-1';
+    stentStateClass = "text-ink-1";
   } else if (stentReady) {
-    stentState = 'Ready';
-    stentStateClass = 'text-accent';
+    stentState = "Ready";
+    stentStateClass = "text-accent";
     stentMuted = false;
   }
 
   /* ---------- Hints (guided mode only) ---------- */
 
-  // Names of the artery segments on the way from the access point to the clot.
-  const routeToClot = useMemo(() => {
-    const names = new Set<string>();
-    let node: VesselNode | undefined = graph.nodes[thrombus.anchorNodeId];
-    let guard = 0;
-    while (node && guard++ < 8192) {
-      names.add(node.segmentName);
-      node = node.parentId ? graph.nodes[node.parentId] : undefined;
-    }
-    return names;
-  }, [graph, thrombus.anchorNodeId]);
-
-  // `upcomingBifurcation.selectedBranchName` is where the tip points NOW, which is not
-  // necessarily where the clot is. Work out the branch that actually leads to the clot.
-  const bif = coaxial.upcomingBifurcation;
-  let branchHint: { text: string; branch: string; aligned: boolean | null } | null = null;
-  if (!isExam && wireActive && bif) {
-    const pointing = bif.selectedBranchName;
-    const firmlyAimed = bif.alignmentScore > 0.45;
-    if (routeToClot.has(pointing)) {
-      // Heading the right way. Only worth a hint when it is a real turn off the parent vessel.
-      if (bif.parentName !== pointing) {
-        branchHint = { text: 'Branch ahead: aim for', branch: pointing, aligned: firmlyAimed };
-      }
-    } else if (routeToClot.has(bif.alternativeBranchName)) {
-      branchHint = { text: 'Branch ahead: aim for', branch: bif.alternativeBranchName, aligned: false };
-    } else if (bif.parentName !== pointing) {
-      // Beyond the clot or off the route: just say where the tip is pointing.
-      branchHint = { text: 'Branch ahead: pointing at', branch: pointing, aligned: null };
-    }
-  }
+  // The branch that leads to the clot (shared with the pill on the X-ray, so both agree).
+  const routeToClot = useMemo(
+    () => routeToClotNames(graph, thrombus.anchorNodeId),
+    [graph, thrombus.anchorNodeId]
+  );
+  const hint = !isExam && wireActive ? branchHintFor(routeToClot, coaxial.upcomingBifurcation) : null;
+  const branchHint = hint && {
+    text: hint.kind === 'aim' ? 'Branch ahead: aim for' : 'Branch ahead: pointing at',
+    branch: hint.branch,
+    aligned: hint.aligned,
+  };
 
   const microCfd = simState.microCfd;
   const showSuctionReadout =
-    !isExam && aspActive && !clotRemoved && Boolean(microCfd?.active) && (microCfd?.tipToClotMm ?? 99) <= 16;
-  const suctionPct = Math.round(Math.max(0, Math.min(1, microCfd?.captureEfficiency ?? 0)) * 100);
+    !isExam &&
+    aspActive &&
+    !clotRemoved &&
+    Boolean(microCfd?.active) &&
+    (microCfd?.tipToClotMm ?? 99) <= 16;
+  const suctionPct = Math.round(
+    Math.max(0, Math.min(1, microCfd?.captureEfficiency ?? 0)) * 100,
+  );
 
   // The slanted catheter tip only needs aiming once it is close to the clot.
-  const tipFacesClot = showSuctionReadout && (coaxial.aspirationBevelAlign ?? 0) >= 0.8;
+  const tipFacesClot =
+    showSuctionReadout && (coaxial.aspirationBevelAlign ?? 0) >= 0.8;
   const dialAligned = branchHint?.aligned === true || tipFacesClot;
 
   /* ---------- Read-outs ---------- */
@@ -541,19 +602,24 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
   const tipAngle = Math.round(((activeDev.torqueDeg % 360) + 360) % 360);
   const activeMeta = DEVICE_META[activeId];
   const activeWhere = activeDev.inserted
-    ? (graph.nodes[activeDev.tipNodeId]?.segmentName ?? 'at the access point')
-    : 'not inserted';
+    ? (graph.nodes[activeDev.tipNodeId]?.segmentName ?? "at the access point")
+    : "not inserted";
 
   const steerTitle = wireActive
     ? `Drag the dial or tap A / D to turn the wire tip toward a branch. Tip angle ${tipAngle}°.`
     : aspActive
       ? `Drag the dial or tap A / D to turn the slanted catheter tip so it faces the clot. Tip angle ${tipAngle}°.`
-      : 'Steering works with the wire (press 4) or the aspiration catheter (press 2).';
-  const steerNext = isNext('steer');
+      : "Steering works with the wire (press 4) or the aspiration catheter (press 2).";
+  const steerNext = isNext("steer");
 
-  const angiogramOn = simState.fluoroMode === 'dsa';
-  const angiogramRecording = angiogramOn && contrast.dsaActive;
-  const roadmapOn = simState.fluoroMode === 'roadmap';
+  const angiogramOn = simState.fluoroMode === "dsa";
+  // "Recording" means contrast is still going in. The wash-out that follows is just the picture
+  // on screen, and by then the guidance bar has moved on to the next step.
+  const angiogramRecording =
+    angiogramOn &&
+    contrast.dsaActive &&
+    (contrast.injecting || contrast.dsaElapsedSec < ANGIOGRAM_INJECT_SEC);
+  const roadmapOn = simState.fluoroMode === "roadmap";
 
   const forceReadout = forceHazard ? (
     <span className="inline-flex items-center gap-1 font-medium text-danger nv-alarm">
@@ -577,7 +643,8 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
         // swallow Space / Enter, and a focused slider elsewhere would swallow W / S / A / D.
         e.preventDefault();
         const focused = document.activeElement;
-        if (focused instanceof HTMLElement && isTypingTarget(focused)) focused.blur();
+        if (focused instanceof HTMLElement && isTypingTarget(focused))
+          focused.blur();
       }}
     >
       {/* ------------------------------------------------------------------ */}
@@ -588,27 +655,35 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
           className={CARD_HEADER}
           right={
             <span title="The selected device and where its tip is">
-              <span className="text-ink-2">{activeMeta.short}</span> · {activeWhere}
+              <span className="text-ink-2">{activeMeta.short}</span> ·{" "}
+              {activeWhere}
             </span>
           }
         >
           Devices
         </SectionLabel>
 
-        <div className="mt-1.5 grid min-h-0 flex-1 grid-cols-5 gap-1.5">
+        <div
+          className={cx(
+            CARD_BODY_GAP,
+            "grid min-h-0 flex-1 grid-cols-5 gap-[6px]",
+          )}
+        >
           {DEVICE_ORDER.map((id) => {
             const meta = DEVICE_META[id];
             const dev = coaxial.devices[id];
             const isActive = activeId === id;
             const next = !isActive && isNext(`device:${id}`);
-            const where = dev.inserted ? graph.nodes[dev.tipNodeId]?.segmentName : undefined;
+            const where = dev.inserted
+              ? graph.nodes[dev.tipNodeId]?.segmentName
+              : undefined;
             const stateWord =
-              id === 'bgc' && coaxial.bgcBalloonInflated
-                ? 'Inflated'
-                : id === 'aspiration' && coaxial.aspirationPumpOn
-                  ? 'Suction on'
-                  : id === 'stentriever' && coaxial.stentrieverDeployed > 0.05
-                    ? 'Deployed'
+              id === "bgc" && coaxial.bgcBalloonInflated
+                ? "Inflated"
+                : id === "aspiration" && coaxial.aspirationPumpOn
+                  ? "Suction on"
+                  : id === "stentriever" && coaxial.stentrieverDeployed > 0.05
+                    ? "Deployed"
                     : null;
             return (
               <button
@@ -616,30 +691,44 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
                 type="button"
                 onClick={() => onSelectDevice(id)}
                 aria-pressed={isActive}
-                aria-label={`${meta.name}, key ${meta.key}${stateWord ? `, ${stateWord.toLowerCase()}` : ''}`}
+                aria-label={`${meta.name}, key ${meta.key}${stateWord ? `, ${stateWord.toLowerCase()}` : ""}`}
                 title={`${meta.clinical}. ${meta.purpose} ${
-                  dev.inserted ? `Tip: ${where ?? 'at the access point'}.` : 'Not inserted yet.'
+                  dev.inserted
+                    ? `Tip: ${where ?? "at the access point"}.`
+                    : "Not inserted yet."
                 } Press ${meta.key} to select.`}
                 className={cx(
-                  'flex min-h-0 min-w-0 flex-col justify-between rounded-control px-2 py-1.5 text-left transition-colors',
+                  "flex min-h-0 min-w-0 flex-col justify-between rounded-control px-[8px] py-[6px] text-left transition-colors",
                   isActive
-                    ? 'nv-btn-on'
+                    ? "nv-btn-on"
                     : next
-                      ? 'nv-next text-ink-1'
-                      : 'bg-surface-2 text-ink-1 hover:bg-surface-3'
+                      ? cx(NEXT, "text-ink-1")
+                      : "bg-surface-2 text-ink-1 hover:bg-surface-3",
                 )}
               >
                 <span className="flex items-center justify-between">
-                  <span className={cx('font-mono text-12', isActive ? 'text-ink-2' : 'text-ink-3')}>
-                    {meta.key}
-                  </span>
+                  {next ? (
+                    // The coach wants this device: its number becomes a mint key cap.
+                    <Kbd className="-my-[2px]">{meta.key}</Kbd>
+                  ) : (
+                    <span
+                      className={cx(
+                        "font-mono text-12",
+                        isActive ? "text-ink-2" : "text-ink-3",
+                      )}
+                    >
+                      {meta.key}
+                    </span>
+                  )}
                   {/* Identity colour: filled once the device is inside the patient. */}
                   <span
                     aria-hidden="true"
-                    className="h-2 w-2 shrink-0 rounded-full border-[1.5px]"
+                    className="h-[8px] w-[8px] shrink-0 rounded-full border-[1.5px]"
                     style={{
                       borderColor: meta.color,
-                      backgroundColor: dev.inserted ? meta.color : 'transparent',
+                      backgroundColor: dev.inserted
+                        ? meta.color
+                        : "transparent",
                     }}
                   />
                 </span>
@@ -650,8 +739,8 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
                   {stateWord ? (
                     <span
                       className={cx(
-                        'block truncate text-12',
-                        id === 'bgc' ? 'text-warn' : 'text-ink-2'
+                        "block truncate text-12",
+                        id === "bgc" ? "text-warn" : "text-ink-2",
                       )}
                     >
                       {stateWord}
@@ -671,10 +760,16 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
         <SectionLabel
           className={CARD_HEADER}
           right={
-            <span className="inline-flex items-center gap-2" title="How hard the device is pushing back">
+            <span
+              className="inline-flex items-center gap-2"
+              title="How hard the device is pushing back"
+            >
               {precision ? (
-                <span className="inline-block h-1 w-12 overflow-hidden rounded-full bg-surface-3 align-middle">
-                  <span className={cx('block', forceFill)} style={{ width: forceWidth }} />
+                <span className="inline-block h-[4px] w-[48px] overflow-hidden rounded-full bg-surface-3 align-middle">
+                  <span
+                    className={cx("block", forceFill)}
+                    style={{ width: forceWidth }}
+                  />
                 </span>
               ) : null}
               {forceReadout}
@@ -684,16 +779,29 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
           Move
         </SectionLabel>
 
-        <div className="mt-1.5 flex min-h-[52px] flex-1 items-stretch gap-2">
+        <div
+          className={cx(
+            CARD_BODY_GAP,
+            "flex min-h-[52px] flex-1 items-stretch gap-[8px]",
+          )}
+        >
           <HoldButton
-            onHoldStart={() => onSetManualAdvanceSpeed(-BUTTON_ADVANCE_MM_PER_SEC)}
+            onHoldStart={() =>
+              onSetManualAdvanceSpeed(-BUTTON_ADVANCE_MM_PER_SEC)
+            }
             onHoldEnd={() => onSetManualAdvanceSpeed(0)}
-            held={heldKeys.has('retract')}
+            held={heldKeys.has("retract")}
             title={tooltip(ACTION_META.retract)}
-            className={cx('h-auto min-w-0 flex-1 flex-col !gap-1 px-2', isNext('retract') && 'nv-next')}
+            className={cx(
+              "h-auto min-w-0 flex-1 flex-col !gap-[4px] px-[8px]",
+              isNext("retract") && NEXT,
+            )}
           >
             <span className="flex items-center gap-1.5 text-14 font-medium">
-              <ArrowDown className="h-4 w-4 shrink-0 text-ink-2" aria-hidden="true" />
+              <ArrowDown
+                className="h-4 w-4 shrink-0 text-ink-2"
+                aria-hidden="true"
+              />
               {ACTION_META.retract.label}
             </span>
             <span className="flex items-center gap-1.5 text-12 font-normal text-ink-2">
@@ -702,14 +810,22 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
           </HoldButton>
 
           <HoldButton
-            onHoldStart={() => onSetManualAdvanceSpeed(BUTTON_ADVANCE_MM_PER_SEC)}
+            onHoldStart={() =>
+              onSetManualAdvanceSpeed(BUTTON_ADVANCE_MM_PER_SEC)
+            }
             onHoldEnd={() => onSetManualAdvanceSpeed(0)}
-            held={heldKeys.has('advance')}
+            held={heldKeys.has("advance")}
             title={tooltip(ACTION_META.advance)}
-            className={cx('h-auto min-w-0 flex-1 flex-col !gap-1 px-2', isNext('advance') && 'nv-next')}
+            className={cx(
+              "h-auto min-w-0 flex-1 flex-col !gap-[4px] px-[8px]",
+              isNext("advance") && NEXT,
+            )}
           >
             <span className="flex items-center gap-1.5 text-14 font-medium">
-              <ArrowUp className="h-4 w-4 shrink-0 text-ink-2" aria-hidden="true" />
+              <ArrowUp
+                className="h-4 w-4 shrink-0 text-ink-2"
+                aria-hidden="true"
+              />
               {ACTION_META.advance.label}
             </span>
             <span className="flex items-center gap-1.5 text-12 font-normal text-ink-2">
@@ -720,19 +836,25 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
           {/* Steering: dimmed (but still usable) unless the wire or aspiration catheter is selected */}
           <div
             className={cx(
-              'flex w-[100px] shrink-0 items-stretch gap-0.5 transition-opacity',
-              !steerActive && !steerNext && 'opacity-50'
+              "flex w-[104px] shrink-0 items-stretch gap-[2px] transition-opacity",
+              !steerActive && !steerNext && "opacity-50",
             )}
             title={steerTitle}
           >
             <HoldButton
               onHoldStart={() => handleSteerDown(-1)}
               onHoldEnd={(committed) => handleSteerUp(-1, committed)}
-              held={heldKeys.has('steerLeft')}
+              held={heldKeys.has("steerLeft")}
               aria-label={`${ACTION_META.steerLeft.label} (${ACTION_META.steerLeft.key})`}
-              className={cx('h-auto w-6 shrink-0 flex-col !gap-1 px-0', steerNext && 'nv-next')}
+              className={cx(
+                "h-auto w-[28px] shrink-0 flex-col !gap-[4px] px-0",
+                steerNext && NEXT,
+              )}
             >
-              <RotateCcw className="h-3.5 w-3.5 text-ink-2" aria-hidden="true" />
+              <RotateCcw
+                className="h-3.5 w-3.5 text-ink-2"
+                aria-hidden="true"
+              />
               <Kbd>{ACTION_META.steerLeft.key}</Kbd>
             </HoldButton>
 
@@ -745,7 +867,7 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               aria-valuemax={359}
               aria-valuenow={tipAngle}
               onPointerDown={(e) => {
-                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                if (e.pointerType === "mouse" && e.button !== 0) return;
                 try {
                   e.currentTarget.setPointerCapture(e.pointerId);
                 } catch {
@@ -767,17 +889,20 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               onPointerCancel={releaseDial}
               onLostPointerCapture={releaseDial}
               onPointerLeave={(e) => {
-                if (!e.currentTarget.hasPointerCapture(e.pointerId)) releaseDial();
+                if (!e.currentTarget.hasPointerCapture(e.pointerId))
+                  releaseDial();
               }}
-              className="h-12 w-12 shrink-0 cursor-grab touch-none self-center active:cursor-grabbing"
+              className="h-[44px] w-[44px] shrink-0 cursor-grab touch-none self-center active:cursor-grabbing"
             >
               <circle
                 cx="50"
                 cy="50"
                 r="46"
                 className={cx(
-                  'fill-surface-2',
-                  dialAligned || steerNext ? 'stroke-accent' : 'stroke-line-strong'
+                  "fill-surface-2",
+                  dialAligned || steerNext
+                    ? "stroke-accent"
+                    : "stroke-line-strong",
                 )}
                 strokeWidth={dialAligned || steerNext ? 5 : 3}
               />
@@ -809,11 +934,18 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
                     <path
                       d="M 50 54 L 50 28 Q 50 15 63 15"
                       fill="none"
-                      stroke={wireActive ? DEVICE_META.microwire.color : '#8c8c85'}
+                      stroke={
+                        wireActive ? DEVICE_META.microwire.color : "#8c8c85"
+                      }
                       strokeWidth="7"
                       strokeLinecap="round"
                     />
-                    <circle cx="63" cy="15" r="5.5" fill={wireActive ? '#eeeeea' : '#a8a8a1'} />
+                    <circle
+                      cx="63"
+                      cy="15"
+                      r="5.5"
+                      fill={wireActive ? "#eeeeea" : "#a8a8a1"}
+                    />
                   </>
                 )}
               </g>
@@ -823,9 +955,12 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
             <HoldButton
               onHoldStart={() => handleSteerDown(1)}
               onHoldEnd={(committed) => handleSteerUp(1, committed)}
-              held={heldKeys.has('steerRight')}
+              held={heldKeys.has("steerRight")}
               aria-label={`${ACTION_META.steerRight.label} (${ACTION_META.steerRight.key})`}
-              className={cx('h-auto w-6 shrink-0 flex-col !gap-1 px-0', steerNext && 'nv-next')}
+              className={cx(
+                "h-auto w-[28px] shrink-0 flex-col !gap-[4px] px-0",
+                steerNext && NEXT,
+              )}
             >
               <RotateCw className="h-3.5 w-3.5 text-ink-2" aria-hidden="true" />
               <Kbd>{ACTION_META.steerRight.key}</Kbd>
@@ -835,13 +970,13 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
 
         {precision ? (
           /* Precision row: same 24px the force bar + hint line take, so the dock never changes height */
-          <div className="mt-1.5 flex h-6 shrink-0 items-stretch gap-1.5">
+          <div className="mt-[6px] flex h-[24px] shrink-0 items-stretch gap-[6px]">
             <button
               type="button"
               onClick={() => onStepAdvanceMm(-STEP_MM)}
               aria-label={`Small step back (${STEP_MM} mm)`}
               title={`Small step back (${STEP_MM} mm)`}
-              className="nv-btn h-auto w-7 shrink-0 px-0"
+              className="nv-btn h-auto w-[28px] shrink-0 px-0"
             >
               <Minus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -853,7 +988,7 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               aria-valuemax={LEVER_MAX_MM_PER_SEC}
               aria-valuenow={Math.round(lever * LEVER_MAX_MM_PER_SEC)}
               onPointerDown={(e) => {
-                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                if (e.pointerType === "mouse" && e.button !== 0) return;
                 try {
                   e.currentTarget.setPointerCapture(e.pointerId);
                 } catch {
@@ -869,20 +1004,27 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               onPointerCancel={releaseLever}
               onLostPointerCapture={releaseLever}
               onPointerLeave={(e) => {
-                if (!e.currentTarget.hasPointerCapture(e.pointerId)) releaseLever();
+                if (!e.currentTarget.hasPointerCapture(e.pointerId))
+                  releaseLever();
               }}
               title="Speed lever: drag left to pull back, right to push forward. The further you drag, the faster it moves. It springs back when you let go."
               className="relative min-w-0 flex-1 cursor-ew-resize touch-none overflow-hidden rounded-control bg-surface-2"
             >
               <div className="absolute bottom-1.5 left-1/2 top-1.5 w-px bg-line-strong" />
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-2 text-12 text-ink-3">
+              <div
+                className={cx(
+                  "pointer-events-none absolute inset-0 flex items-center justify-between px-[8px] text-12 text-ink-3 transition-opacity",
+                  // The handle would slide over a label while the lever is held.
+                  lever !== 0 && "opacity-0",
+                )}
+              >
                 <span>Pull</span>
                 <span>Push</span>
               </div>
               <div
                 className={cx(
-                  'pointer-events-none absolute bottom-[3px] top-[3px] -ml-2.5 w-5 rounded-[5px]',
-                  lever !== 0 ? 'bg-ink-1' : 'bg-ink-2'
+                  "pointer-events-none absolute bottom-[3px] top-[3px] -ml-2.5 w-5 rounded-[5px]",
+                  lever !== 0 ? "bg-ink-1" : "bg-ink-2",
                 )}
                 style={{ left: `${50 + lever * 40}%` }}
               />
@@ -892,28 +1034,28 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               onClick={() => onStepAdvanceMm(STEP_MM)}
               aria-label={`Small step forward (${STEP_MM} mm)`}
               title={`Small step forward (${STEP_MM} mm)`}
-              className="nv-btn h-auto w-7 shrink-0 px-0"
+              className="nv-btn h-auto w-[28px] shrink-0 px-0"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <HoldButton
               onHoldStart={() => {
                 onPedalChange(true);
-                if (simState.fluoroMode === 'dsa') onToggleDsa();
+                if (simState.fluoroMode === "dsa") onToggleDsa();
               }}
               onHoldEnd={() => onPedalChange(false)}
-              held={heldKeys.has('xray')}
+              held={heldKeys.has("xray")}
               title={tooltip(ACTION_META.xray)}
               className={cx(
-                'h-auto shrink-0 !gap-1.5 px-2 text-12',
-                simState.fluoroPedalDown && 'nv-btn-warn'
+                "h-auto shrink-0 !gap-[6px] px-[8px] text-12",
+                simState.fluoroPedalDown && "nv-btn-warn",
               )}
             >
               <span
                 aria-hidden="true"
                 className={cx(
-                  'h-1.5 w-1.5 shrink-0 rounded-full',
-                  simState.fluoroPedalDown ? 'bg-warn nv-pulse' : 'bg-ink-3'
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  simState.fluoroPedalDown ? "bg-warn nv-pulse" : "bg-ink-3",
                 )}
               />
               {ACTION_META.xray.label}
@@ -928,15 +1070,21 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               aria-valuemin={0}
               aria-valuemax={FORCE_MAX_N}
               aria-valuenow={Number(forceN.toFixed(1))}
-              className="mt-1.5 h-1 shrink-0 overflow-hidden rounded-full bg-surface-3"
+              className="mt-[6px] h-[4px] shrink-0 overflow-hidden rounded-full bg-surface-3"
             >
               <div className={forceFill} style={{ width: forceWidth }} />
             </div>
-            <div className="mt-1 flex h-4 shrink-0 items-center justify-between gap-2 text-12 text-ink-2">
+            <div className="mt-[4px] flex h-[16px] shrink-0 items-center justify-between gap-[8px] text-12 text-ink-2">
               {branchHint ? (
                 <>
-                  <span className="min-w-0 truncate" title={`${branchHint.text} ${branchHint.branch}`}>
-                    {branchHint.text} <span className="font-medium text-ink-1">{branchHint.branch}</span>
+                  <span
+                    className="min-w-0 truncate"
+                    title={`${branchHint.text} ${branchHint.branch}`}
+                  >
+                    {branchHint.text}{" "}
+                    <span className="font-medium text-ink-1">
+                      {branchHint.branch}
+                    </span>
                   </span>
                   {branchHint.aligned === true ? (
                     <span className="inline-flex shrink-0 items-center gap-1 font-medium text-accent">
@@ -950,8 +1098,13 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               ) : showSuctionReadout && microCfd ? (
                 <>
                   <span className="min-w-0 truncate">
-                    {microCfd.tipToClotMm.toFixed(1)} mm from the clot ·{' '}
-                    <span className={cx('font-medium', suctionPct >= 75 ? 'text-accent' : 'text-ink-1')}>
+                    {microCfd.tipToClotMm.toFixed(1)} mm from the clot ·{" "}
+                    <span
+                      className={cx(
+                        "font-medium",
+                        suctionPct >= 75 ? "text-accent" : "text-ink-1",
+                      )}
+                    >
                       suction {suctionPct}%
                     </span>
                   </span>
@@ -972,22 +1125,25 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
       {/* 3 · Actions                                                         */}
       {/* ------------------------------------------------------------------ */}
       <div className={CARD}>
-        <div className={cx('flex items-center justify-between gap-2', CARD_HEADER)}>
+        <div
+          className={cx("flex items-center justify-between gap-2", CARD_HEADER)}
+        >
           <span className="nv-label">Actions</span>
           <div className="flex min-w-0 items-center gap-1.5">
             {showPulsed ? (
               <Button
                 size="sm"
-                variant={pulsed ? 'on' : clotStuck ? 'warn' : 'secondary'}
-                next={clotStuck}
+                variant={pulsed ? "on" : clotStuck ? "warn" : "secondary"}
                 shortcut={ACTION_META.suctionPulsed.key}
                 onClick={onToggleAspirationMode}
                 aria-pressed={pulsed}
                 title={tooltip(
                   ACTION_META.suctionPulsed,
-                  clotStuck ? 'The clot is stuck at the tip: switch to pulsed suction.' : undefined
+                  clotStuck
+                    ? "The clot is stuck at the tip: switch to pulsed suction."
+                    : undefined,
                 )}
-                className="h-6 px-2"
+                className={cx("-my-[2px] h-[24px] px-[8px]", clotStuck && NEXT)}
               >
                 Pulsed
               </Button>
@@ -995,53 +1151,71 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
             {showFirmGrip ? (
               <Button
                 size="sm"
-                variant={firmGripOn ? 'on' : 'secondary'}
+                variant={firmGripOn ? "on" : "secondary"}
                 shortcut={ACTION_META.stentBoost.key}
                 onClick={onTogglePushFluff}
                 aria-pressed={firmGripOn}
-                title={tooltip(ACTION_META.stentBoost, 'Stronger grip, slightly more stress on the artery wall.')}
-                className="h-6 px-2"
+                title={tooltip(
+                  ACTION_META.stentBoost,
+                  "Stronger grip, slightly more stress on the artery wall.",
+                )}
+                className="-my-[2px] h-[24px] px-[8px]"
               >
                 {ACTION_META.stentBoost.label}
               </Button>
             ) : null}
             <Button
               size="sm"
-              variant={replayActive ? 'on' : 'ghost'}
+              variant={replayActive ? "on" : "ghost"}
               disabled={!canReplay || !onReplay}
               onClick={onReplay}
               aria-pressed={replayActive}
               icon={<Play className="h-3.5 w-3.5" aria-hidden="true" />}
               title={
                 canReplay
-                  ? 'Replay the last angiogram frame by frame'
-                  : 'Run an angiogram first, then replay it here'
+                  ? "Replay the last angiogram frame by frame"
+                  : "Run an angiogram first, then replay it here"
               }
-              className="h-6 px-2"
+              className="-my-[2px] h-[24px] px-[8px]"
             >
               Replay
             </Button>
           </div>
         </div>
 
-        <div className="mt-1.5 grid min-h-0 flex-1 grid-cols-3 grid-rows-2 gap-1.5">
+        <div
+          className={cx(
+            CARD_BODY_GAP,
+            "grid min-h-0 flex-1 grid-cols-3 grid-rows-2 gap-[6px]",
+          )}
+        >
           <button
             type="button"
             onClick={onToggleDsa}
             aria-pressed={angiogramOn}
             title={tooltip(ACTION_META.angiogram)}
             className={cx(
-              'nv-btn',
+              "nv-btn",
               ACTION_BUTTON,
-              angiogramRecording ? 'nv-btn-warn' : angiogramOn ? 'nv-btn-on' : '',
-              isNext('angiogram') && 'nv-next'
+              angiogramRecording
+                ? "nv-btn-warn"
+                : angiogramOn
+                  ? "nv-btn-on"
+                  : "",
+              isNext("angiogram") && NEXT,
             )}
           >
             <ActionFace
               label={ACTION_META.angiogram.label}
               shortcut={ACTION_META.angiogram.key}
-              state={angiogramRecording ? 'Recording…' : angiogramOn ? 'On screen' : null}
-              stateClass={angiogramRecording ? 'text-warn nv-pulse' : undefined}
+              state={
+                angiogramRecording
+                  ? "Recording…"
+                  : angiogramOn
+                    ? "On screen"
+                    : null
+              }
+              stateClass={angiogramRecording ? "text-warn nv-pulse" : undefined}
             />
           </button>
 
@@ -1050,26 +1224,35 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
             onClick={onToggleRoadmap}
             aria-pressed={roadmapOn}
             title={tooltip(ACTION_META.roadmap)}
-            className={cx('nv-btn', ACTION_BUTTON, roadmapOn && 'nv-btn-on', isNext('roadmap') && 'nv-next')}
+            className={cx(
+              "nv-btn",
+              ACTION_BUTTON,
+              roadmapOn && "nv-btn-on",
+              isNext("roadmap") && NEXT,
+            )}
           >
             <ActionFace
               label={ACTION_META.roadmap.label}
               shortcut={ACTION_META.roadmap.key}
-              state={roadmapOn ? 'On screen' : null}
+              state={roadmapOn ? "On screen" : null}
             />
           </button>
 
           <HoldButton
             onHoldStart={() => onSetInjectingContrast(true)}
             onHoldEnd={() => onSetInjectingContrast(false)}
-            held={heldKeys.has('contrast')}
+            held={heldKeys.has("contrast")}
             title={tooltip(ACTION_META.contrast)}
-            className={cx(ACTION_BUTTON, contrast.injecting && 'nv-btn-on', isNext('contrast') && 'nv-next')}
+            className={cx(
+              ACTION_BUTTON,
+              contrast.injecting && "nv-btn-on",
+              isNext("contrast") && NEXT,
+            )}
           >
             <ActionFace
               label={ACTION_META.contrast.label}
               shortcut={ACTION_META.contrast.key}
-              state={contrast.injecting ? 'Injecting…' : null}
+              state={contrast.injecting ? "Injecting…" : null}
             />
           </HoldButton>
 
@@ -1079,19 +1262,21 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
             aria-pressed={coaxial.bgcBalloonInflated}
             title={tooltip(
               ACTION_META.balloon,
-              coaxial.bgcBalloonInflated ? 'Press again to deflate it and let blood flow again.' : undefined
+              coaxial.bgcBalloonInflated
+                ? "Press again to deflate it and let blood flow again."
+                : undefined,
             )}
             className={cx(
-              'nv-btn',
+              "nv-btn",
               ACTION_BUTTON,
-              coaxial.bgcBalloonInflated && 'nv-btn-warn',
-              isNext('balloon') && 'nv-next'
+              coaxial.bgcBalloonInflated && "nv-btn-warn",
+              isNext("balloon") && NEXT,
             )}
           >
             <ActionFace
               label={ACTION_META.balloon.label}
               shortcut={ACTION_META.balloon.key}
-              state={coaxial.bgcBalloonInflated ? 'Inflated' : null}
+              state={coaxial.bgcBalloonInflated ? "Inflated" : null}
               stateClass="text-warn"
             />
           </button>
@@ -1104,15 +1289,17 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               ACTION_META.suction,
               coaxial.aspirationPumpOn
                 ? `Now ${coaxial.vacuumInHg.toFixed(0)} inHg${
-                    ingestPct > 8 ? `, clot ${ingestPct}% inside the catheter` : ''
+                    ingestPct > 8
+                      ? `, clot ${ingestPct}% inside the catheter`
+                      : ""
                   }.`
-                : undefined
+                : undefined,
             )}
             className={cx(
-              'nv-btn',
+              "nv-btn",
               ACTION_BUTTON,
-              coaxial.aspirationPumpOn && 'nv-btn-on',
-              isNext('suction') && 'nv-next'
+              coaxial.aspirationPumpOn && "nv-btn-on",
+              isNext("suction") && NEXT,
             )}
           >
             <ActionFace
@@ -1122,14 +1309,20 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
                 !coaxial.aspirationPumpOn
                   ? null
                   : clotStuck
-                    ? 'Clot stuck'
+                    ? "Clot stuck"
                     : clotCaptured
-                      ? 'Clot captured'
+                      ? "Clot captured"
                       : pulsed
-                        ? 'On · pulsed'
-                        : 'On'
+                        ? "On · pulsed"
+                        : "On"
               }
-              stateClass={clotStuck ? 'text-warn' : clotCaptured ? 'text-accent' : undefined}
+              stateClass={
+                clotStuck
+                  ? "text-warn"
+                  : clotCaptured
+                    ? "text-accent"
+                    : undefined
+              }
             />
           </button>
 
@@ -1139,10 +1332,10 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
             aria-pressed={stentDeployed}
             title={tooltip(ACTION_META.stent)}
             className={cx(
-              'nv-btn overflow-hidden',
+              "nv-btn overflow-hidden",
               ACTION_BUTTON,
-              stentDeployed && 'nv-btn-on',
-              isNext('stent') && 'nv-next'
+              stentDeployed && "nv-btn-on",
+              isNext("stent") && NEXT,
             )}
           >
             {stentDeployed && !clotRemoved ? (
@@ -1153,11 +1346,13 @@ export const VistControlDeck: React.FC<VistControlDeckProps> = ({
               />
             ) : null}
             <ActionFace
-              label={stentDeployed ? 'Resheath stent' : ACTION_META.stent.label}
+              label={stentDeployed ? "Resheath stent" : ACTION_META.stent.label}
               shortcut={ACTION_META.stent.key}
               state={stentState}
               stateClass={stentStateClass}
-              labelClass={stentMuted && !isNext('stent') ? 'text-ink-2' : undefined}
+              labelClass={
+                stentMuted && !isNext("stent") ? "text-ink-2" : undefined
+              }
             />
           </button>
         </div>

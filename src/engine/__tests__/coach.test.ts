@@ -235,7 +235,8 @@ describe('coach: the single next step', () => {
         const dir = coach.body.includes('[A]') ? -1 : 1;
         state = step(state, rm1, { torqueSpeedDegPerSec: dir * KEY_TORQUE_DEG_S, fluoroPedalDown: true });
       } else if (coach.highlight.includes('advance')) {
-        state = step(state, rm1, { advanceSpeedMmPerSec: KEY_SPEED_MM_S, fluoroPedalDown: true });
+        const fine = coach.body.includes('[Shift]') ? FINE_SCALE : 1;
+        state = step(state, rm1, { advanceSpeedMmPerSec: KEY_SPEED_MM_S * fine, fluoroPedalDown: true });
       } else {
         state = step(state, rm1, { advanceSpeedMmPerSec: -KEY_SPEED_MM_S, fluoroPedalDown: true });
       }
@@ -577,6 +578,8 @@ describe('coach: following only the guidance bar finishes the case', () => {
       const trail = `${run.titles.join(' → ')} | ${run.actions.join(', ')}`;
 
       expect(run.finished, trail).toBe(true);
+      // Forks that follow each other closely are announced in time: no wrong turn on the way.
+      expect(run.titles, trail).not.toContain('Wrong branch');
       expect(run.state.thrombus.status, trail).toBe('extracted');
       expect(run.state.metrics.controlDsaPerformed).toBe(true);
       expect(run.state.metrics.passesAttempted).toBe(1);

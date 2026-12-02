@@ -76,7 +76,7 @@ type StepId = (typeof STEP_IDS)[number];
 /** Working length of the stent retriever (thrombectomyEngine / catheterPhysics). */
 const STENT_LENGTH_MM = 20;
 /** Seconds of contrast injected by one angiogram run (AngioSuite's auto-contrast burst). */
-const ANGIOGRAM_INJECT_SEC = 2.6;
+export const ANGIOGRAM_INJECT_SEC = 2.6;
 /** From this force the dock turns amber-to-red and the engine starts provoking spasm. */
 const HIGH_FORCE_N = 9;
 
@@ -216,6 +216,61 @@ interface ForkAhead {
   aligned: boolean;
   /** Which key turns the tip toward it by the shorter way. */
   key: 'A' | 'D';
+  /**
+   * True when a second fork follows within a few millimetres and the tip, as it points now,
+   * would take the wrong branch there. At full speed that fork arrives in about a third of a
+   * second, too soon to re-aim, so the first fork has to be passed slowly.
+   */
+  secondForkNeedsReaim: boolean;
+}
+
+/** How soon after one fork a second one counts as "straight after" (mm along the artery). */
+const CLOSE_FORK_MM = 10;
+
+/** Walks on from `from` along the path to the clot: does a fork that needs a new aim follow closely? */
+function closeForkNeedsReaim(
+  graph: VascularGraph,
+  from: VesselNode,
+  torqueDeg: number,
+  geometry: ClotGeometry
+): boolean {
+  let curr: VesselNode | undefined = from;
+  let travelledMm = 0;
+  let steps = 0;
+  while (curr && travelledMm <= CLOSE_FORK_MM && steps < 12) {
+    const onPath: VesselNode | undefined = curr.childrenIds
+      .map((id) => graph.nodes[id])
+      .find((child): child is VesselNode => Boolean(child) && geometry.targetSet.has(child.id));
+    if (!onPath) return false;
+    if (curr.childrenIds.length >= 2) {
+      const selection = selectBifurcationChild(graph, curr, torqueDeg);
+      return selection ? selection.selectedChild.id !== onPath.id : false;
+    }
+    const dx = onPath.position.x - curr.position.x;
+    const dy = onPath.position.y - curr.position.y;
+    const dz = onPath.position.z - curr.position.z;
+    travelledMm += Math.max(0.5, Math.sqrt(dx * dx + dy * dy + dz * dz));
+    curr = onPath;
+    steps++;
+  }
+  return false;
+}
+
+/** The name of the wrong artery a device has turned into, when it has a name of its own. */
+function wrongBranchName(
+  graph: VascularGraph,
+  device: DeviceState,
+  geometry: ClotGeometry
+): string | null {
+  const n = Math.min(device.pathNodeIds.length, geometry.targetPath.length);
+  for (let i = 0; i < n; i++) {
+    if (device.pathNodeIds[i] !== geometry.targetPath[i]) {
+      const off = graph.nodes[device.pathNodeIds[i]]?.segmentName;
+      const on = graph.nodes[geometry.targetPath[i]]?.segmentName;
+      return off && off !== on ? off : null;
+    }
+  }
+  return null;
 }
 
 const optimalTorqueCache = new WeakMap<VascularGraph, Map<string, number>>();
@@ -257,6 +312,7 @@ function forkAhead(graph: VascularGraph, wire: DeviceState, geometry: ClotGeomet
         desired,
         aligned: selection.selectedChild.id === desired.id,
         key: errorDeg >= 0 ? 'D' : 'A',
+        secondForkNeedsReaim: closeForkNeedsReaim(graph, desired, wire.torqueDeg, geometry),
       };
     }
     if (curr.childrenIds.length !== 1) break;
@@ -278,6 +334,53 @@ function forkAhead(graph: VascularGraph, wire: DeviceState, geometry: ClotGeomet
 
 /** The fine-control factor the Shift key applies to W / S. */
 export const FINE_CONTROL_SCALE = 0.36;
+
+/** From this alignment score the tip is firmly aimed at a branch. */
+export const BRANCH_ALIGNED_SCORE = 0.45;
+
+/** Names of the artery segments on the way from the access point to the clot. */
+export function routeToClotNames(graph: VascularGraph, clotNodeId: string): Set<string> {
+  const names = new Set<string>();
+  let node: VesselNode | undefined = graph.nodes[clotNodeId];
+  let guard = 0;
+  while (node && guard++ < 8192) {
+    names.add(node.segmentName);
+    node = node.parentId ? graph.nodes[node.parentId] : undefined;
+  }
+  return names;
+}
+
+export interface BranchHint {
+  /** 'aim': `branch` leads to the clot. 'pointing': off the route, `branch` is just where the tip points. */
+  kind: 'aim' | 'pointing';
+  branch: string;
+  /** Firmly aimed at `branch` (null when there is no right answer). */
+  aligned: boolean | null;
+}
+
+/**
+ * The on-screen branch hint (dock hint line and the pill on the X-ray), so both name the same
+ * branch. `upcomingBifurcation.selectedBranchName` is where the tip points NOW, which is not
+ * necessarily where the clot is: this works out the branch that actually leads to the clot.
+ */
+export function branchHintFor(
+  routeToClot: ReadonlySet<string>,
+  bif: SimulationState['coaxial']['upcomingBifurcation']
+): BranchHint | null {
+  if (!bif) return null;
+  const pointing = bif.selectedBranchName;
+  if (routeToClot.has(pointing)) {
+    // Heading the right way. Only worth a hint when it is a real turn off the parent vessel.
+    if (bif.parentName === pointing) return null;
+    return { kind: 'aim', branch: pointing, aligned: bif.alignmentScore > BRANCH_ALIGNED_SCORE };
+  }
+  if (routeToClot.has(bif.alternativeBranchName)) {
+    return { kind: 'aim', branch: bif.alternativeBranchName, aligned: false };
+  }
+  // Beyond the clot or off the route: just say where the tip is pointing.
+  if (bif.parentName !== pointing) return { kind: 'pointing', branch: pointing, aligned: null };
+  return null;
+}
 
 function clotStillInPlace(thrombus: ThrombusState): boolean {
   return thrombus.status === 'occluding' || thrombus.status === 'engaged';
@@ -302,7 +405,8 @@ function tipInFirmClot(
 /**
  * Where only a slow move is safe, i.e. exactly where the coach says "hold [Shift]":
  *  - pulling while the clot is gripped (faster than 12 mm/s shears it apart);
- *  - pushing the wire or microcatheter through a firm clot (a fast push buckles and can puncture).
+ *  - pushing the wire or microcatheter through a firm clot (a fast push buckles and can puncture);
+ *  - passing a fork with the wire when a second fork that needs a new aim follows straight after.
  * AngioSuite uses this to slow the on-screen Advance / Retract buttons, which cannot be
  * combined with Shift, so that pressing the highlighted control always does the right thing.
  */
@@ -324,6 +428,13 @@ export function gentleZones(
       coaxial.devices.aspiration.outerDiameterMm
     );
     advance = tipInFirmClot(coaxial.devices[activeId], thrombus, geometry.proxArc, geometry.distArc);
+    if (!advance && activeId === 'microwire' && thrombus.status === 'occluding') {
+      const wire = coaxial.devices.microwire;
+      if (!hasLeftTargetPath(wire, geometry)) {
+        const fork = forkAhead(clinicalCase.graph, wire, geometry);
+        advance = Boolean(fork && fork.aligned && fork.secondForkNeedsReaim);
+      }
+    }
   }
   return { advance, retract };
 }
@@ -1013,12 +1124,12 @@ export function computeCoach(input: CoachInput): CoachState {
         };
       }
       if (hasLeftTargetPath(wire, geometry)) {
-        const tipName = graph.nodes[wire.tipNodeId]?.segmentName;
+        const branch = wrongBranchName(graph, wire, geometry);
         return {
           step,
           tone: 'caution',
           title: 'Wrong branch',
-          body: `The wire has gone into ${tipName ?? 'a side branch'}. Hold [S] to pull it back to the fork, then steer again.`,
+          body: `The wire has gone into ${branch ?? 'a side branch'}. Hold [S] to pull it back to the fork, then steer again.`,
           highlight: ['retract'],
         };
       }
@@ -1043,6 +1154,15 @@ export function computeCoach(input: CoachInput): CoachState {
           title: STEP_TITLES.cross_wire,
           body: `Branch ahead. Tap [${fork.key}] to aim for ${fork.desired.segmentName}, then keep advancing.`,
           highlight: ['steer'],
+        };
+      }
+      if (fork && fork.secondForkNeedsReaim) {
+        return {
+          step,
+          tone: 'guide',
+          title: STEP_TITLES.cross_wire,
+          body: 'Hold [Shift] + [W] to ease past this branch, then let go. Another branch follows straight after.',
+          highlight: ['advance'],
         };
       }
       return {
