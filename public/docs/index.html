@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#121316" />
+    <meta name="theme-color" content="#e6e7e9" />
     <title>TORQ M1 — Clinical User Manual &amp; Operator Guide</title>
     <meta
       name="description"
@@ -853,8 +853,8 @@
         >
           GitHub ↗
         </a>
-        <button type="button" class="btn" id="themeToggle" title="Switch between Vulcanite dark and Silver-Chrome light reading mode">
-          ◐ Silver-Chrome
+        <button type="button" class="btn" id="themeToggle" title="Switch between Silver-Chrome light and Vulcanite dark reading mode">
+          ◐ Vulcanite
         </button>
         <button type="button" class="btn" onclick="window.print()" title="Print or save manual as PDF">
           Print / PDF
@@ -1807,7 +1807,7 @@
 
     <script>
       (function () {
-        // Theme toggle (default: Vulcanite & Glacier dark; toggle: Silver-Chrome light)
+        // Theme toggle (default: Silver-Chrome light; toggle: Vulcanite & Glacier dark)
         const html = document.documentElement;
         const themeBtn = document.getElementById('themeToggle');
         const themeMeta = document.querySelector('meta[name="theme-color"]');
@@ -1829,7 +1829,7 @@
         } catch (err) {
           savedTheme = null;
         }
-        syncThemeUi(savedTheme === 'light' ? 'light' : 'dark');
+        syncThemeUi(savedTheme === 'dark' ? 'dark' : 'light');
 
         themeBtn.addEventListener('click', () => {
           const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
