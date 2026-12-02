@@ -1,5 +1,5 @@
 /**
- * Theme Store for TORQ M1.
+ * Theme Store for TORQ.
  *
  * Ships two precision Wetzlar dark-console themes:
  *   - `torq-glacier` (default): Vulcanite & Glacier (#121316 / #eef3f6 / #5bb6df)
@@ -19,16 +19,12 @@ export interface BrandDefinition {
   menuName: string;
   /** One-line finish summary shown under the theme label. */
   menuHint: string;
-  /** Product display name ("TORQ M1"). */
+  /** Product display name ("TORQ"). */
   productName: string;
   /** Primary wordmark text. */
   wordmark: string;
-  /** Model badge beside wordmark ("M1"). */
-  modelBadge: string;
-  /** Short tagline used in welcome banner & exported reports. */
+  /** Short descriptive subtitle used in headers & exported reports. */
   tagline: string;
-  /** Secondary voice line. */
-  voiceLine: string;
   /** Module labels aligned to the TORQ naming system. */
   modules: {
     cases: string;
@@ -74,39 +70,35 @@ export const BRANDS: Record<BrandId, BrandDefinition> = {
   'torq-glacier': {
     id: 'torq-glacier',
     shortLabel: 'Vulcanite & Glacier',
-    menuName: 'TORQ M1 — Vulcanite & Glacier',
+    menuName: 'TORQ — Vulcanite & Glacier',
     menuHint: 'Vulcanite dark · Glacier Blue dot',
-    productName: 'TORQ M1',
+    productName: 'TORQ',
     wordmark: 'TORQ',
-    modelBadge: 'M1',
-    tagline: 'Calm is a skill. Practise it.',
-    voiceLine: 'Quiet hands. Clear vessels.',
+    tagline: 'Neurointerventional Thrombectomy Simulator',
     modules: TORQ_MODULES,
     dotHex: '#5bb6df',
     swatches: ['#121316', '#eef3f6', '#5bb6df'],
     fontSummary: 'Barlow + IBM Plex Mono',
     themeColor: '#121316',
-    documentTitle: 'TORQ M1 — Neurointerventional Thrombectomy Simulator',
-    exportPrefix: 'TORQ_M1',
+    documentTitle: 'TORQ — Neurointerventional Thrombectomy Simulator',
+    exportPrefix: 'TORQ',
     faviconHref: TORQ_OCTAGON_FAVICON('#121316', '#eef3f6', '#5bb6df'),
   },
   'torq-red': {
     id: 'torq-red',
     shortLabel: 'Wetzlar Red',
-    menuName: 'TORQ M1 — Wetzlar Red',
+    menuName: 'TORQ — Wetzlar Red',
     menuHint: 'Vulcanite dark · Wetzlar Red dot',
-    productName: 'TORQ M1',
+    productName: 'TORQ',
     wordmark: 'TORQ',
-    modelBadge: 'M1',
-    tagline: 'Calm is a skill. Practise it.',
-    voiceLine: 'Quiet hands. Clear vessels.',
+    tagline: 'Neurointerventional Thrombectomy Simulator',
     modules: TORQ_MODULES,
     dotHex: '#c81e1e',
     swatches: ['#121316', '#f5f6f7', '#c81e1e'],
     fontSummary: 'Barlow + IBM Plex Mono',
     themeColor: '#121316',
-    documentTitle: 'TORQ M1 — Neurointerventional Thrombectomy Simulator',
-    exportPrefix: 'TORQ_M1',
+    documentTitle: 'TORQ — Neurointerventional Thrombectomy Simulator',
+    exportPrefix: 'TORQ',
     faviconHref: TORQ_OCTAGON_FAVICON('#121316', '#f5f6f7', '#c81e1e'),
   },
 };

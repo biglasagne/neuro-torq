@@ -30,7 +30,7 @@ export interface VascularTwin3DProps {
 }
 
 // ============================================================================
-// Palette (TORQ M1 — Vulcanite & Glacier)
+// Palette (TORQ — Vulcanite & Glacier)
 //
 // One place for every colour the 3D view draws, so the scene, the devices in the
 // dock and the legend dots can never drift apart.

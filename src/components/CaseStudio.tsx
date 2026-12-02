@@ -643,7 +643,7 @@ export const CaseStudio: React.FC<CaseStudioProps> = ({
       >
         <div className="shrink-0 px-4 pb-3 pt-1">
           <h1 className="m-0 text-20 font-semibold text-ink-1">{brand.modules.cases}</h1>
-          <p className="m-0 mt-0.5 text-13 text-ink-2">{brand.voiceLine}</p>
+          <p className="m-0 mt-0.5 text-13 text-ink-2">Patient scans and training anatomy</p>
         </div>
 
         <div ref={caseListRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-3">

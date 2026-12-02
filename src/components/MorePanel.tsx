@@ -950,7 +950,7 @@ export const MorePanel: React.FC<MorePanelProps> = ({
 
   const settingsTab = (
     <>
-      <Section title="TORQ M1 theme" right={brand.fontSummary}>
+      <Section title="TORQ theme" right={brand.fontSummary}>
         <BrandPickerList />
         <Note>Switch console finish live without resetting your case.</Note>
       </Section>

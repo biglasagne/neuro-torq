@@ -50,7 +50,7 @@ const VESSEL_LEGEND: Array<{ label: string; title: string; color: [number, numbe
   },
 ];
 
-// Overlay colours drawn on the canvas (TORQ M1 Vulcanite & Glacier tokens, see src/index.css)
+// Overlay colours drawn on the canvas (TORQ Vulcanite & Glacier tokens, see src/index.css)
 const RGB_ACCENT = '91, 182, 223';
 const RGB_DANGER = '224, 88, 82';
 const RGB_INFO = '127, 200, 232';

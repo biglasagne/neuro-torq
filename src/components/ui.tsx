@@ -1,5 +1,5 @@
 /**
- * TORQ M1 shared UI primitives (Wetzlar Vulcanite & Glacier / Wetzlar Red).
+ * TORQ shared UI primitives (Wetzlar Vulcanite & Glacier / Wetzlar Red).
  *
  * Every screen composes these so the product reads as one system. Styling lives in
  * src/index.css (`nv-*` classes) and the Tailwind tokens in tailwind.config.js
@@ -458,12 +458,7 @@ export function Wordmark({ className, showTagline = false }: { className?: strin
   return (
     <span className={cx('inline-flex items-center gap-2.5 select-none', className)}>
       <BrandMark size={24} dotColor={brand.dotHex} />
-      <span className="inline-flex items-center gap-2">
-        <span className="text-[17px] font-medium tracking-[0.26em] text-ink-1">{brand.wordmark}</span>
-        <span className="rounded-control border border-line bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tracking-[0.08em] text-ink-2">
-          {brand.modelBadge}
-        </span>
-      </span>
+      <span className="text-[17px] font-medium tracking-[0.26em] text-ink-1">{brand.wordmark}</span>
       {showTagline ? (
         <span className="hidden border-l border-line pl-2.5 text-12 text-ink-3 lg:inline">
           {brand.tagline}
@@ -473,7 +468,7 @@ export function Wordmark({ className, showTagline = false }: { className?: strin
   );
 }
 
-/** Two-option TORQ M1 theme selector used inside More → Settings and Case Studio Settings menu. */
+/** Two-option TORQ theme selector used inside More → Settings and Case Studio Settings menu. */
 export function BrandPickerList({
   onSelect,
   inMenu = false,
@@ -486,7 +481,7 @@ export function BrandPickerList({
     <div
       className="space-y-1.5"
       role={inMenu ? undefined : 'radiogroup'}
-      aria-label={inMenu ? undefined : 'TORQ M1 theme'}
+      aria-label={inMenu ? undefined : 'TORQ theme'}
     >
       {BRAND_ORDER.map((id) => {
         const def = BRANDS[id];

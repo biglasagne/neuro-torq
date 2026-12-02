@@ -1,8 +1,6 @@
-# TORQ M1 — Complete Illustrated Operator Manual
+# TORQ — Complete Illustrated Operator Manual
 
-*Quiet hands. Clear vessels.* · *Calm is a skill. Practise it.*
-
-Welcome to **TORQ M1** — a precision, browser-based **acute ischemic stroke mechanical thrombectomy simulator** modeled on modern hospital biplane neuro-angiography suites (Siemens *ARTIS icono* / Philips *Azurion*).
+Welcome to **TORQ** — a precision, browser-based **acute ischemic stroke mechanical thrombectomy simulator** modeled on modern hospital biplane neuro-angiography suites (Siemens *ARTIS icono* / Philips *Azurion*).
 
 > **Live Web Simulator:** [https://biglasagne.github.io/neuro-torq/](https://biglasagne.github.io/neuro-torq/)
 > **Interactive Illustrated Web Manual (Vulcanite & Glacier + Silver-Chrome toggle, search & click-to-zoom):** [https://biglasagne.github.io/neuro-torq/docs/](https://biglasagne.github.io/neuro-torq/docs/)
@@ -39,7 +37,7 @@ Welcome to **TORQ M1** — a precision, browser-based **acute ischemic stroke me
 
 ## 60-Second Quick Start
 
-1. **Open Torq Cases & Press Start case:** TORQ M1 opens with a real patient 3T TOF-MRA (`TopCoW MR #008`, Left M1 occlusion) pre-loaded on the **Briefing** tab. Keep **Guided** selected and click **Start case** — or click **Watch demo** to launch **Torq Kiosk** autonomous playback immediately.
+1. **Open Torq Cases & Press Start case:** TORQ opens with a real patient 3T TOF-MRA (`TopCoW MR #008`, Left M1 occlusion) pre-loaded on the **Briefing** tab. Keep **Guided** selected and click **Start case** — or click **Watch demo** to launch **Torq Kiosk** autonomous playback immediately.
 2. **Follow the Guidance Bar (`Step 1 of 8` → `Step 8 of 8`):** The single calm **Guidance bar** beneath the monitors displays your current step, one-click primary actions, and pulsing highlights on the dock below. Press **`P`** anytime to start or stop the live demo; press any movement key to take manual control.
 3. **Core 5 Controls:**
    - **`1`–`5`** — Pick device (`1` Balloon guide · `2` Aspiration · `3` Microcatheter · `4` Wire · `5` Stent retriever)
@@ -52,9 +50,9 @@ Welcome to **TORQ M1** — a precision, browser-based **acute ischemic stroke me
 
 ## 1. Torq Cases & Real Patient Scans
 
-![Torq Cases workstation on the Scan and clot setup tab showing the TopCoW 2024 case list, 3-plane MPR, 3D Vascular Twin, Clot setup, and TORQ M1 header](../public/docs/screenshots/01-case-prep-mpr.png)
+![Torq Cases workstation on the Scan and clot setup tab showing the TopCoW 2024 case list, 3-plane MPR, 3D Vascular Twin, Clot setup, and TORQ header](../public/docs/screenshots/01-case-prep-mpr.png)
 
-- **Top Bar:** Features the **TORQ M1** octagonal mark, wide-tracked wordmark, and tagline on the left; **Manual**, **Help (`?`)**, and a quiet **Settings** gear menu (2-option Theme toggle: **Vulcanite & Glacier** / **Wetzlar Red**) on the right.
+- **Top Bar:** Features the **TORQ** octagonal mark, wide-tracked wordmark, and tagline on the left; **Manual**, **Help (`?`)**, and a quiet **Settings** gear menu (2-option Theme toggle: **Vulcanite & Glacier** / **Wetzlar Red**) on the right.
 - **Case Library (Left — `Torq Cases`):** Includes **3 real anonymized patient scans** from the *TopCoW 2024* dataset (Right M1 CTA, Basilar tip CTA, Left M1 3T TOF-MRA), **4 training anatomy scenarios** (Type I/III aortic arches, Left M2 division, Right carotid terminus), and **Your scans** for local imports via **Import a scan…** or drag-and-drop (`.dcm` DICOM series, `.nii` / `.nii.gz` NIfTI, or `.png`/`.jpg`/`.webp` angiograms).
 - **Briefing Tab (Default):** Shows the interactive **3D Vascular Twin** alongside three plain-language cards: **The problem**, **The plan** (recommended technique — Solumbra, SAVE, or ADAPT — with anatomy-aware guidance), and **Anatomy at a glance** (Aortic arch Type I–III, Carotid/Vertebral bends Grade I–IV, Artery width at the clot, Clot length & type, and tooltip readouts for optimal Plane A working angle and clot-to-bifurcation distance).
 - **Scan & clot setup Tab:** Displays synchronized **Axial**, **Coronal**, and **Sagittal** MPR planes over the 3D Vascular Twin. Click any artery in any view to move the clot, adjust **Clot Length (`8–24 mm`)** and **Firmness (`Soft`, `Mixed`, `Firm`)**, switch **Scan display** presets (**Arteries**, **Brain**, **Bone**, **MR**), toggle **Thick slab** (MIP) or **Show vessels**, or expand **Vessel detection (advanced)** to tune HU/MR thresholding, skull stripping, and re-segmentation.
@@ -64,13 +62,13 @@ Welcome to **TORQ M1** — a precision, browser-based **acute ischemic stroke me
 
 ## 2. Procedure Screen & 3-Card Dock
 
-![TORQ M1 Procedure screen in Two X-rays plus 3D layout showing Plane A Frontal, Plane B Lateral, 3D Vascular Twin, Guidance bar, and 3-card Devices Move Actions dock](../public/docs/screenshots/02-native-fluoroscopy.png)
+![TORQ Procedure screen in Two X-rays plus 3D layout showing Plane A Frontal, Plane B Lateral, 3D Vascular Twin, Guidance bar, and 3-card Devices Move Actions dock](../public/docs/screenshots/02-native-fluoroscopy.png)
 
 - **Smooth Fresnel Glass 3D Vascular Twin:** Seamless 16-sided translucent glass arteries with optional blood-flow animation and live endoluminal wire tracking (the `0.014″` J-tip elastically deflects along the inner lumen wall, inducing realistic focal arterial wall tenting and lateral vessel shift without ever escaping the lumen).
 
 ![Close-up of smooth Fresnel glass 3D Vascular Twin and endoluminal wire biomechanics curving through the carotid siphon into the MCA](../public/docs/screenshots/18-smooth-3d-twin-wire-biomechanics.png)
 
-- **Spotless Top Header Bar:** **← Cases**, compact `TORQ M1` mark, case name & patient info, mode badge (`Guided` / `Exam` / `Demo`), 5-phase progress track (`1 Angiogram → 2 Roadmap → 3 Navigate → 4 Retrieve → 5 Confirm`), live `Time · X-ray · Contrast` counters, active **Bleeding · ICP** alarm chip if perforation occurs, sound mute, **Help (`?`)**, **More (`M`)**, and **Finish**.
+- **Spotless Top Header Bar:** **← Cases**, compact `TORQ` mark, case name & patient info, mode badge (`Guided` / `Exam` / `Demo`), 5-phase progress track (`1 Angiogram → 2 Roadmap → 3 Navigate → 4 Retrieve → 5 Confirm`), live `Time · X-ray · Contrast` counters, active **Bleeding · ICP** alarm chip if perforation occurs, sound mute, **Help (`?`)**, **More (`M`)**, and **Finish**.
 - **Guidance Bar:** Calm single-row coach beneath the monitors showing `Step 1 of 8`–`Step 8 of 8`, plain-language instruction with keycaps, and at most one primary action button (or `Highlighted below` pointing at a dock hold control).
 - **3-Card Control Dock (`Devices · Move · Actions`):**
   1. **Devices (`1`–`5`):** Select active instrument (`1 Balloon guide` [8F BGC] · `2 Aspiration` [6F] · `3 Microcatheter` [0.021″] · `4 Wire` [0.014″] · `5 Stent retriever`) with identity color dots, live tip location, and active state labels (`Inflated`, `Suction on`, `Deployed`).
@@ -83,7 +81,7 @@ Welcome to **TORQ M1** — a precision, browser-based **acute ischemic stroke me
 
 ### WebGL2 Polychromatic Baseline DSA
 
-TORQ M1 renders X-ray images via a **3-pass WebGL2 GPU pipeline** simulating a 6-bin NIST polychromatic spectrum (`31–80 keV`) with true **33.17 keV iodine K-edge** and **78.39 keV platinum K-edge** attenuation, bone beam-hardening, CsI quantum grain, and logarithmic subtraction bone-edge ghosts.
+TORQ renders X-ray images via a **3-pass WebGL2 GPU pipeline** simulating a 6-bin NIST polychromatic spectrum (`31–80 keV`) with true **33.17 keV iodine K-edge** and **78.39 keV platinum K-edge** attenuation, bone beam-hardening, CsI quantum grain, and logarithmic subtraction bone-edge ghosts.
 
 Press **`X`** (or click **Angiogram** / **Run angiogram**) to identify the abrupt arterial occlusion meniscus:
 
@@ -91,7 +89,7 @@ Press **`X`** (or click **Angiogram** / **Run angiogram**) to identify the abrup
 
 ### Live Angle-Tracking `3D ROADMAP`
 
-Press **`R`** (or click **Roadmap** / **Capture roadmap**) once arterial opacification peaks. TORQ M1 engages **`3D ROADMAP`**: a luminous silver-white arterial tree overlaid onto live fluoroscopy.
+Press **`R`** (or click **Roadmap** / **Capture roadmap**) once arterial opacification peaks. TORQ engages **`3D ROADMAP`**: a luminous silver-white arterial tree overlaid onto live fluoroscopy.
 
 Drag either detector canvas to rotate the C-arm into any oblique working angle, pan (`Shift`+drag), or zoom (scroll wheel). The 3D arterial mask dynamically re-projects pixel-locked onto the rotated skull and coaxial stack **without injecting additional contrast**:
 
@@ -108,7 +106,7 @@ Click **More** in the top bar (or press **`M`**) to open the right-hand drawer o
 - **View:** **Screens** layout picker (**X-ray + 3D**, **Two X-rays**, **Two X-rays + 3D**), **Frontal / Lateral** arm selector, **Best view for this case** + 6 presets (*AP Townes*, *Lateral 90°*, *Aortic arch*, *Right M1*, *Left M2*, *Basilar tip*), **Left / right tilt** (LAO/RAO) & **Head / foot tilt** (CRAN/CAUD), **Zoom** (`Wide 32` → `Closest 11 cm`), **Narrow the beam** collimation shutters, **Reset angles**, and **Overlays** (*Detailed read-outs on the X-ray*, *Show arteries on the X-ray*, *Artery names*, *Blood-flow animation in 3D*, *X-ray beams in 3D*).
 - **Imaging:** **Replay last angiogram**, **Contrast** (**Injection speed** `3 / 5 / 8 mL/s` and **Inject through** lumen selector), **Clean up the angiogram** (**Align automatically** / manual pixel shift + **Bone landmarks %**), **3D spin — find the best angle** (200° 3DRA), **CT check for bleeding** (table-side *DynaCT*), and live **Highest dose on the skin** (`PSD mGy`) bar.
 - **Training:** **Guidance** (`Guided` / `Exam`), **Watch demo (`P`)**, 8-step **Checklist**, **Practice an emergency** (**Artery spasm** / **Artery puncture** drills), and 2-click **Restart case** guard.
-- **Settings:** 2-option **TORQ M1 theme** picker (**Vulcanite & Glacier** / **Wetzlar Red**), **Sound** & **Precision controls**, **Controls and shortcuts (`?`)**, **User manual**, **Torq Bench (USB rig)** pairing, and live WASM/WebGL2 acceleration status.
+- **Settings:** 2-option **TORQ theme** picker (**Vulcanite & Glacier** / **Wetzlar Red**), **Sound** & **Precision controls**, **Controls and shortcuts (`?`)**, **User manual**, **Torq Bench (USB rig)** pairing, and live WASM/WebGL2 acceleration status.
 
 ---
 
@@ -127,7 +125,7 @@ Click **More** in the top bar (or press **`M`**) to open the right-hand drawer o
 
 ## 6. Workflow B: ADAPT Direct Aspiration, 35° Bevel & Pulsed 2 Hz
 
-For direct aspiration (**ADAPT**), TORQ M1 runs a **local 3D clot-face micro-CFD wake solver** (`512` velocity tracers) coupled to a **compressible porous viscoelastic clot plug** in Rust/WASM:
+For direct aspiration (**ADAPT**), TORQ runs a **local 3D clot-face micro-CFD wake solver** (`512` velocity tracers) coupled to a **compressible porous viscoelastic clot plug** in Rust/WASM:
 
 ![ADAPT Pulsed 2 Hz aspiration engaged at the clot with aligned 35 degree bevel and 3D micro-CFD wake](../public/docs/screenshots/07-cyclic-aspiration-3d-micro-cfd.png)
 
@@ -139,7 +137,7 @@ For direct aspiration (**ADAPT**), TORQ M1 runs a **local 3D clot-face micro-CFD
 
 ## 7. Complications, 3D Spin (3DRA) & Table-Side CT Check (*syngo DynaCT*)
 
-TORQ M1 models three realistic intra-procedural complications — triggered naturally by aggressive high-force driving or launched on demand via **More → Training → Practice an emergency** (**Artery spasm** and **Artery puncture**):
+TORQ models three realistic intra-procedural complications — triggered naturally by aggressive high-force driving or launched on demand via **More → Training → Practice an emergency** (**Artery spasm** and **Artery puncture**):
 
 - **Ophthalmic Artery Ledge & Artery Spasm + IA Verapamil:** Advancing an unbridged 6F catheter around the carotid siphon can snag on the ophthalmic ledge (clear by tracking `3 Microcatheter` ahead, aligning the 35° bevel, or stent anchoring). Aggressive tracking provokes focal **mechanical vasospasm** (narrowing vessel caliber on WebGL2 DSA, 3D Roadmap & 3D Twin); click **Give verapamil** on the Guidance bar to restore caliber and flow smoothly.
 
@@ -189,7 +187,7 @@ Select the **Skin dose** tab inside **Results** to inspect the `18×9` cranial e
 
 ## 10. Settings, In-App Themes, Shortcuts & Torq Bench USB-C Rig
 
-Open **More (`M`) → Settings** (or the **Settings** popover in the **Torq Cases** top bar) to switch between the two calibrated **TORQ M1** themes live without resetting your case, toggle **Sound** and **Precision controls**, inspect WASM/WebGL2 status, or pair a **Torq Bench** low-cost USB-C catheter rig (`115200 baud`, Chrome/Edge WebSerial). Press **`?`** or **`H`** anywhere for the 3-tab **Controls** dialog (**Essentials · All shortcuts · Glossary**):
+Open **More (`M`) → Settings** (or the **Settings** popover in the **Torq Cases** top bar) to switch between the two calibrated **TORQ** themes live without resetting your case, toggle **Sound** and **Precision controls**, inspect WASM/WebGL2 status, or pair a **Torq Bench** low-cost USB-C catheter rig (`115200 baud`, Chrome/Edge WebSerial). Press **`?`** or **`H`** anywhere for the 3-tab **Controls** dialog (**Essentials · All shortcuts · Glossary**):
 
 ![More Settings panel showing Vulcanite and Glacier vs Wetzlar Red themes, Preferences, Help shortcuts, and Torq Bench USB rig](../public/docs/screenshots/13-controls-hardware-rig.png)
 
@@ -227,4 +225,4 @@ Open **More (`M`) → Settings** (or the **Settings** popover in the **Torq Case
 - **Sharp-Bend Shear-Off:** Dock your 6F aspiration catheter near the thrombus (SAVE) or enable **Firm grip (`Shift+U`)** before pulling a stent retriever around the carotid siphon.
 - **Firm Clot Rim-Lock:** If a firm clot stalls at ~42% ingestion (`Clot stuck`), align the **35° bevel** (`Aligned`, `≥ 80%`) and engage **Pulsed 2 Hz (`Shift+V`)**.
 - **Hardware Acceleration:** Use desktop Chrome, Edge, Firefox, or Safari with hardware WebGL2 enabled — confirm *Physics engine: accelerated* and *X-ray engine: graphics card* at the bottom of **More → Settings**.
-- **Disclaimer:** TORQ M1 is an educational, research, and surgical-training simulator and is not a certified clinical device. Real anonymized scans are derived from the **TopCoW 2024 Benchmark** (University Hospital Zurich, CC-BY-NC-SA 4.0).
+- **Disclaimer:** TORQ is an educational, research, and surgical-training simulator and is not a certified clinical device. Real anonymized scans are derived from the **TopCoW 2024 Benchmark** (University Hospital Zurich, CC-BY-NC-SA 4.0).

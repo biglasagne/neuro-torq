@@ -10,7 +10,7 @@ export interface HeaderBarProps {
 }
 
 /**
- * Top bar of the Cases screen: TORQ M1 wordmark on the left, Manual, Help, and a quiet
+ * Top bar of the Cases screen: TORQ wordmark on the left, Manual, Help, and a quiet
  * Settings menu button (containing the 2-option Theme toggle) on the right.
  * The procedure screen draws its own top bar, so this is not rendered there.
  */

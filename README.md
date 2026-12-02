@@ -1,10 +1,8 @@
-# TORQ M1 — Neurointerventional Thrombectomy Simulator
-
-> *Quiet hands. Clear vessels.* · *Calm is a skill. Practise it.*
+# TORQ — Neurointerventional Thrombectomy Simulator
 
 Precision, browser-based **acute ischemic stroke mechanical thrombectomy simulator** powered by **WebGL2 multi-pass polychromatic X-ray rendering** and a compiled **Rust/WebAssembly** deformable vascular, porous thrombus, and local 3D micro-CFD physics engine.
 
-![TORQ M1 Biplane Procedure Screen with WebGL2 Polychromatic Baseline DSA and 3D Vascular Twin](public/docs/screenshots/03-polychromatic-baseline-dsa.png)
+![TORQ Biplane Procedure Screen with WebGL2 Polychromatic Baseline DSA and 3D Vascular Twin](public/docs/screenshots/03-polychromatic-baseline-dsa.png)
 
 ---
 
@@ -82,7 +80,7 @@ wasm-pack build --target web --release --out-dir ../../src/wasm/neurovist_physic
 ```text
 ├── crates/neurovist-physics/     # Rust/WASM XPBD vessels, porous cyclic clot & 3D micro-CFD
 ├── docs/
-│   ├── USER_MANUAL.md            # Complete GitHub-native illustrated TORQ M1 Operator Manual
+│   ├── USER_MANUAL.md            # Complete GitHub-native illustrated TORQ Operator Manual
 │   ├── RESEARCH_IMAGING_UX.md    # Radiographic physics & hospital UI research notes
 │   └── RESEARCH_PHYSICS_FLUIDS.md# Hemodynamics, clot mechanics & micro-CFD research notes
 ├── public/
@@ -91,7 +89,7 @@ wasm-pack build --target web --release --out-dir ../../src/wasm/neurovist_physic
 ├── src/
 │   ├── components/               # CaseStudio, AngioSuite, CoachBar, VistControlDeck, MorePanel, MetricsModal, HelpDialog, DynaCtModal
 │   ├── engine/                   # WebGL2 DRR & Polychromatic Angio, WASM bridge, Coach, iFlow, Audio, WebSerial
-│   ├── state/                    # TORQ M1 brand/theme store & user preferences
+│   ├── state/                    # TORQ brand/theme store & user preferences
 │   └── wasm/neurovist_physics/   # Pre-built release WebAssembly physics kernel
 └── .github/workflows/            # Automated GitHub Pages CI/CD deployment
 ```
@@ -101,4 +99,4 @@ wasm-pack build --target web --release --out-dir ../../src/wasm/neurovist_physic
 ## Attribution & Educational Notice
 
 - Real anonymized CTA and 3T TOF-MRA datasets are derived from the **TopCoW 2024 Benchmark** (*University Hospital Zurich*, licensed under [CC-BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)). See [`public/real-cases/ATTRIBUTION.txt`](public/real-cases/ATTRIBUTION.txt).
-- **Disclaimer:** TORQ M1 is an educational, research, and surgical-training simulator and is not a certified medical device.
+- **Disclaimer:** TORQ is an educational, research, and surgical-training simulator and is not a certified medical device.

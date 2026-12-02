@@ -4,10 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#e6e7e9" />
-    <title>TORQ M1 — Clinical User Manual &amp; Operator Guide</title>
+    <title>TORQ — Clinical User Manual &amp; Operator Guide</title>
     <meta
       name="description"
-      content="Complete illustrated operator manual for TORQ M1: real TopCoW CTA/MRA thrombectomy simulation, WebGL2 polychromatic DSA, angle-tracking 3D Roadmap, Solumbra Firm Grip, ADAPT Pulsed 2 Hz & 3D micro-CFD, Table-Side DynaCT, Colour Flow Map (iFlow), Torq Exam, and Torq Bench USB-C rig."
+      content="Complete illustrated operator manual for TORQ: real TopCoW CTA/MRA thrombectomy simulation, WebGL2 polychromatic DSA, angle-tracking 3D Roadmap, Solumbra Firm Grip, ADAPT Pulsed 2 Hz & 3D micro-CFD, Table-Side DynaCT, Colour Flow Map (iFlow), Torq Exam, and Torq Bench USB-C rig."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,7 +22,7 @@
     />
     <style>
       /* ======================================================================
-         TORQ M1 — Wetzlar Vulcanite & Glacier Design System
+         TORQ — Wetzlar Vulcanite & Glacier Design System
          Default: dark (Vulcanite #0e0f12 / #121316 + Glacier Blue #5bb6df)
          Toggle:  light (Silver-Chrome #e6e7e9 / #f5f6f7 + Glacier #248abc)
          ====================================================================== */
@@ -163,18 +163,6 @@
         letter-spacing: 0.26em;
         line-height: 1;
         color: var(--text);
-      }
-      .brand-model {
-        font-family: var(--font-mono);
-        font-size: 11px;
-        font-weight: 500;
-        letter-spacing: 0.08em;
-        line-height: 1;
-        padding: 3px 6px;
-        border-radius: var(--radius-chip);
-        border: 1px solid var(--border);
-        background: var(--bg-soft);
-        color: var(--text-muted);
       }
       .brand-sub {
         font-family: var(--font-mono);
@@ -823,7 +811,7 @@
         <button type="button" class="btn menu-toggle" id="menuToggle" aria-label="Toggle navigation">
           ☰ Menu
         </button>
-        <a href="#overview" class="brand" aria-label="TORQ M1 User Manual">
+        <a href="#overview" class="brand" aria-label="TORQ User Manual">
           <span class="brand-mark" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 48 48" fill="none">
               <polygon
@@ -838,7 +826,6 @@
             </svg>
           </span>
           <span class="brand-wordmark">TORQ</span>
-          <span class="brand-model">M1</span>
           <span class="brand-sub">Operator Manual</span>
         </a>
       </div>
@@ -859,7 +846,7 @@
         <button type="button" class="btn" onclick="window.print()" title="Print or save manual as PDF">
           Print / PDF
         </button>
-        <a href="../" class="btn btn-primary">Launch TORQ M1 →</a>
+        <a href="../" class="btn btn-primary">Launch TORQ →</a>
       </div>
     </header>
 
@@ -914,11 +901,10 @@
       <main class="content">
         <!-- Hero -->
         <div class="hero" id="overview">
-          <div class="hero-eyebrow"><span class="hero-dot" aria-hidden="true"></span> TORQ M1 · Neurointerventional Operator Manual</div>
-          <h1>TORQ M1 User Manual</h1>
-          <div class="hero-tagline">Quiet hands. Clear vessels. — Calm is a skill. Practise it.</div>
+          <div class="hero-eyebrow"><span class="hero-dot" aria-hidden="true"></span> TORQ · Neurointerventional Operator Manual</div>
+          <h1>TORQ User Manual</h1>
           <p>
-            <strong>TORQ M1</strong> is a precision, browser-based
+            <strong>TORQ</strong> is a precision, browser-based
             <strong>acute ischemic stroke mechanical thrombectomy simulator</strong> modeled on modern hospital biplane
             neuro-angiography suites (Siemens <em>ARTIS icono</em> / Philips <em>Azurion</em>). Practise real patient CTA
             and 3T MRA cases with 3-pass WebGL2 polychromatic fluoroscopy, live angle-tracking <strong>3D Roadmap</strong>,
@@ -928,7 +914,7 @@
             perfusion analysis.
           </p>
           <div class="hero-cta-row">
-            <a href="../" class="btn btn-primary">Open TORQ M1 Simulator →</a>
+            <a href="../" class="btn btn-primary">Open TORQ Simulator →</a>
             <a href="#quick-start" class="btn">60-Second Quick Start</a>
             <a href="#controls-hardware" class="btn">Shortcuts &amp; Torq Bench</a>
           </div>
@@ -972,7 +958,7 @@
         <section class="doc-section" id="quick-start">
           <h2><span class="sec-num">00</span> 60-Second Quick Start</h2>
           <p>
-            New to TORQ M1? You can watch or perform a complete end-to-end mechanical thrombectomy in under a minute — zero
+            New to TORQ? You can watch or perform a complete end-to-end mechanical thrombectomy in under a minute — zero
             installation, zero PACS setup.
           </p>
 
@@ -982,7 +968,7 @@
               <div>
                 <strong>Choose a Case in Torq Cases &amp; Press Start case</strong>
                 <p>
-                  TORQ M1 opens in <strong>Torq Cases</strong> with a real patient 3T TOF-MRA (<code>TopCoW MR #008</code>,
+                  TORQ opens in <strong>Torq Cases</strong> with a real patient 3T TOF-MRA (<code>TopCoW MR #008</code>,
                   Left M1 occlusion) pre-loaded on the <strong>Briefing</strong> tab. Keep <strong>Guided</strong> selected
                   and click <strong>Start case</strong> — or click <strong>Watch demo</strong> to launch <em>Torq Kiosk</em>
                   autonomous playback immediately.
@@ -1036,7 +1022,7 @@
           <figure class="shot">
             <img
               src="./screenshots/01-case-prep-mpr.png"
-              alt="TORQ M1 Torq Cases workstation on the Scan and clot setup tab showing the TopCoW 2024 case list, 3-plane MPR slices, 3D Vascular Twin, Clot controls, and Vulcanite and Glacier header"
+              alt="TORQ Torq Cases workstation on the Scan and clot setup tab showing the TopCoW 2024 case list, 3-plane MPR slices, 3D Vascular Twin, Clot controls, and Vulcanite and Glacier header"
               loading="lazy"
             />
             <figcaption>
@@ -1100,7 +1086,7 @@
           <figure class="shot">
             <img
               src="./screenshots/02-native-fluoroscopy.png"
-              alt="TORQ M1 Procedure screen in Two X-rays plus 3D layout showing Plane A Frontal, Plane B Lateral, 3D Vascular Twin, spotless top header, Guidance bar, and 3-card Devices Move Actions dock"
+              alt="TORQ Procedure screen in Two X-rays plus 3D layout showing Plane A Frontal, Plane B Lateral, 3D Vascular Twin, spotless top header, Guidance bar, and 3-card Devices Move Actions dock"
               loading="lazy"
             />
             <figcaption>
@@ -1134,7 +1120,7 @@
               <tbody>
                 <tr>
                   <td><strong>Top Header Bar</strong></td>
-                  <td><strong>← Cases</strong>, <code>TORQ M1</code> mark, case name &amp; patient info, mode badge (<code>Guided</code> / <code>Exam</code> / <code>Demo</code>), 5-phase progress track (<code>1 Angiogram → 5 Confirm</code>), live <code>Time · X-ray · Contrast</code> stats, sound mute, <strong>Help</strong>, <strong>More</strong>, and <strong>Finish</strong>.</td>
+                  <td><strong>← Cases</strong>, <code>TORQ</code> mark, case name &amp; patient info, mode badge (<code>Guided</code> / <code>Exam</code> / <code>Demo</code>), 5-phase progress track (<code>1 Angiogram → 5 Confirm</code>), live <code>Time · X-ray · Contrast</code> stats, sound mute, <strong>Help</strong>, <strong>More</strong>, and <strong>Finish</strong>.</td>
                   <td>Check procedure progress and contrast/fluoro budget at a glance, mute cath-lab audio, open <strong>More</strong> (<kbd>M</kbd>), or open <strong>Results</strong> via <strong>Finish</strong>.</td>
                 </tr>
                 <tr>
@@ -1171,7 +1157,7 @@
         <section class="doc-section" id="imaging-dsa">
           <h2><span class="sec-num">03</span> Fluoro, Polychromatic DSA &amp; 3D Roadmap</h2>
           <p>
-            TORQ M1 synthesizes fluoroscopy and DSA through a <strong>3-pass WebGL2 GPU pipeline</strong> simulating a 6-bin
+            TORQ synthesizes fluoroscopy and DSA through a <strong>3-pass WebGL2 GPU pipeline</strong> simulating a 6-bin
             NIST polychromatic X-ray spectrum (<code>31–80 keV</code>) with physical <strong>33.17 keV iodine K-edge</strong>
             and <strong>78.39 keV platinum marker K-edge</strong> attenuation, bone beam hardening, focal-spot blur,
             signal-dependent CsI detector grain, and subtle skull subtraction dipole ghosts.
@@ -1188,7 +1174,7 @@
           <figure class="shot">
             <img
               src="./screenshots/03-polychromatic-baseline-dsa.png"
-              alt="TORQ M1 WebGL2 polychromatic Baseline DSA showing dark opacified ICA and ACA with a blunt Right M1 occlusion meniscus and subtle subtraction bone ghosts"
+              alt="TORQ WebGL2 polychromatic Baseline DSA showing dark opacified ICA and ACA with a blunt Right M1 occlusion meniscus and subtle subtraction bone ghosts"
               loading="lazy"
             />
             <figcaption>
@@ -1200,7 +1186,7 @@
           <h3>Live Angle-Tracking 3D Roadmap</h3>
           <p>
             Once the arteries fill on your Baseline DSA, press <kbd>R</kbd> (or click <strong>Roadmap</strong> /
-            <strong>Capture roadmap</strong>). TORQ M1 locks a live <strong><code>3D ROADMAP</code></strong> (modeled on
+            <strong>Capture roadmap</strong>). TORQ locks a live <strong><code>3D ROADMAP</code></strong> (modeled on
             Philips <em>VesselNavigator</em> and Siemens <em>syngo 3D Roadmap</em>): a luminous silver-white subtracted
             arterial tree laid over live fluoroscopy so dark radiopaque wires and catheters stand out effortlessly.
           </p>
@@ -1213,7 +1199,7 @@
           <figure class="shot">
             <img
               src="./screenshots/04-3d-roadmap-angle-tracking.png"
-              alt="TORQ M1 Live Angle-Tracking 3D Roadmap with microwire and microcatheter advancing through the carotid siphon under pixel-locked arterial overlay"
+              alt="TORQ Live Angle-Tracking 3D Roadmap with microwire and microcatheter advancing through the carotid siphon under pixel-locked arterial overlay"
               loading="lazy"
             />
             <figcaption>
@@ -1235,7 +1221,7 @@
           <figure class="shot">
             <img
               src="./screenshots/05-carm-dsa-tools.png"
-              alt="TORQ M1 More drawer open on the View tab showing Screens layout picker, Frontal and Lateral X-ray angle presets, LAO/CRAN tilt sliders, Zoom, beam collimation shutters, and Overlays"
+              alt="TORQ More drawer open on the View tab showing Screens layout picker, Frontal and Lateral X-ray angle presets, LAO/CRAN tilt sliders, Zoom, beam collimation shutters, and Overlays"
               loading="lazy"
             />
             <figcaption>
@@ -1248,7 +1234,7 @@
             <li><strong>View Tab:</strong> Pick <strong>Screens</strong> layout, select <strong>Frontal</strong> or <strong>Lateral</strong> arm, apply <strong>Best view for this case</strong> or 6 standard presets (<em>AP Townes</em>, <em>Lateral 90°</em>, <em>Aortic arch</em>, <em>Right M1</em>, <em>Left M2</em>, <em>Basilar tip</em>), fine-tune <strong>Left / right tilt</strong> (LAO/RAO) and <strong>Head / foot tilt</strong> (CRAN/CAUD), set <strong>Zoom</strong> (<code>32 / 22 / 16 / 11 cm</code>), tighten <strong>Narrow the beam</strong> collimation shutters, or toggle <strong>Overlays</strong> (<em>Detailed read-outs on the X-ray</em>, <em>Show arteries on the X-ray</em>, <em>Artery names</em>, <em>Blood-flow animation in 3D</em>, <em>X-ray beams in 3D</em>).</li>
             <li><strong>Imaging Tab:</strong> Click <strong>Replay last angiogram</strong>, tune <strong>Contrast</strong> (<strong>Injection speed</strong> <code>3 / 5 / 8 mL/s</code> and <strong>Inject through</strong> Balloon guide / Aspiration catheter / Microcatheter), use <strong>Clean up the angiogram</strong> (<strong>Align automatically</strong> or manual horizontal/vertical pixel shift + <strong>Bone landmarks %</strong>), run <strong>3D spin — find the best angle</strong> (200° 3DRA) or <strong>CT check for bleeding</strong> (table-side <em>DynaCT</em>), and check live <strong>Highest dose on the skin</strong> (Peak Skin Dose in <code>mGy</code>).</li>
             <li><strong>Training Tab:</strong> Switch <strong>Guidance</strong> between <strong>Guided</strong> and <strong>Exam</strong>, toggle <strong>Watch demo</strong> (<kbd>P</kbd>), track the 8-step <strong>Checklist</strong>, trigger <strong>Practice an emergency</strong> drills (<strong>Artery spasm</strong> / <strong>Artery puncture</strong>), or safely reset via the 2-click <strong>Restart case</strong> guard.</li>
-            <li><strong>Settings Tab:</strong> Switch console finish under <strong>TORQ M1 theme</strong> (<strong>Vulcanite &amp; Glacier</strong> / <strong>Wetzlar Red</strong>), toggle <strong>Sound</strong> and <strong>Precision controls</strong>, open <strong>Controls and shortcuts</strong> (<kbd>?</kbd>) or this manual, connect a <strong>Torq Bench (USB rig)</strong>, and verify WASM/WebGL2 engine acceleration.</li>
+            <li><strong>Settings Tab:</strong> Switch console finish under <strong>TORQ theme</strong> (<strong>Vulcanite &amp; Glacier</strong> / <strong>Wetzlar Red</strong>), toggle <strong>Sound</strong> and <strong>Precision controls</strong>, open <strong>Controls and shortcuts</strong> (<kbd>?</kbd>) or this manual, connect a <strong>Torq Bench (USB rig)</strong>, and verify WASM/WebGL2 engine acceleration.</li>
           </ul>
         </section>
 
@@ -1320,7 +1306,7 @@
           <figure class="shot">
             <img
               src="./screenshots/06-stentriever-push-fluff.png"
-              alt="TORQ M1 stent retriever deployed across the Right M1 clot with Firm grip Push-and-Fluff active in the Actions dock"
+              alt="TORQ stent retriever deployed across the Right M1 clot with Firm grip Push-and-Fluff active in the Actions dock"
               loading="lazy"
             />
             <figcaption>
@@ -1344,7 +1330,7 @@
         <section class="doc-section" id="workflow-adapt">
           <h2><span class="sec-num">06</span> Workflow B: ADAPT Aspiration, 35° Bevel &amp; Pulsed 2 Hz</h2>
           <p>
-            For direct aspiration (<strong>ADAPT</strong>), TORQ M1 runs a compiled Rust/WASM
+            For direct aspiration (<strong>ADAPT</strong>), TORQ runs a compiled Rust/WASM
             <strong>Hybrid 1D Tree ↔ Local 3D Clot-Face Micro-CFD Solver</strong> (<code>512</code> velocity tracers) coupled
             to a <strong>compressible porous viscoelastic clot plug</strong>.
           </p>
@@ -1352,7 +1338,7 @@
           <figure class="shot">
             <img
               src="./screenshots/07-cyclic-aspiration-3d-micro-cfd.png"
-              alt="TORQ M1 ADAPT 6F Aspiration catheter engaged at the clot with Pulsed 2 Hz suction active, aligned 35 degree bevel steering dial, and 3D Vascular Twin micro-CFD wake"
+              alt="TORQ ADAPT 6F Aspiration catheter engaged at the clot with Pulsed 2 Hz suction active, aligned 35 degree bevel steering dial, and 3D Vascular Twin micro-CFD wake"
               loading="lazy"
             />
             <figcaption>
@@ -1411,7 +1397,7 @@
         <section class="doc-section" id="complications-dynact">
           <h2><span class="sec-num">07</span> Complications, 3D Spin &amp; Table-Side CT Check</h2>
           <p>
-            TORQ M1 models three authentic intra-procedural hazards — triggered naturally by excessive driving force or
+            TORQ models three authentic intra-procedural hazards — triggered naturally by excessive driving force or
             rehearsed on demand under <strong>More → Training → Practice an emergency</strong> (<strong>Artery spasm</strong>
             and <strong>Artery puncture</strong>).
           </p>
@@ -1428,7 +1414,7 @@
           <figure class="shot">
             <img
               src="./screenshots/14-vasospasm-verapamil.png"
-              alt="TORQ M1 Artery spasm complication showing luminal narrowing in the Right MCA M1 with the Give verapamil rescue action on the Guidance bar"
+              alt="TORQ Artery spasm complication showing luminal narrowing in the Right MCA M1 with the Give verapamil rescue action on the Guidance bar"
               loading="lazy"
             />
             <figcaption>
@@ -1449,7 +1435,7 @@
           <figure class="shot">
             <img
               src="./screenshots/15-perforation-sah-tamponade.png"
-              alt="TORQ M1 Artery puncture crisis showing SAH contrast extravasation plume, Bleeding ICP alarm chip in the top header, and Urgent Inflate balloon rescue action"
+              alt="TORQ Artery puncture crisis showing SAH contrast extravasation plume, Bleeding ICP alarm chip in the top header, and Urgent Inflate balloon rescue action"
               loading="lazy"
             />
             <figcaption>
@@ -1470,7 +1456,7 @@
           <figure class="shot">
             <img
               src="./screenshots/16-table-side-dynact-sah.png"
-              alt="TORQ M1 Table-Side CT check for bleeding DynaCT modal showing Axial and Coronal brain window CT slices with hyperdense right Sylvian SAH"
+              alt="TORQ Table-Side CT check for bleeding DynaCT modal showing Axial and Coronal brain window CT slices with hyperdense right Sylvian SAH"
               loading="lazy"
             />
             <figcaption>
@@ -1492,7 +1478,7 @@
           <figure class="shot">
             <img
               src="./screenshots/08-control-dsa-mtici3.png"
-              alt="TORQ M1 Control DSA confirming complete mTICI 3 arterial reperfusion across the Right MCA Sylvian branches"
+              alt="TORQ Control DSA confirming complete mTICI 3 arterial reperfusion across the Right MCA Sylvian branches"
               loading="lazy"
             />
             <figcaption>
@@ -1513,7 +1499,7 @@
           <figure class="shot">
             <img
               src="./screenshots/09-control-dsa-venous-cine.png"
-              alt="TORQ M1 docked Replay bar scrubbed into the late venous phase showing cerebral venous sinus opacification"
+              alt="TORQ docked Replay bar scrubbed into the late venous phase showing cerebral venous sinus opacification"
               loading="lazy"
             />
             <figcaption>
@@ -1535,7 +1521,7 @@
           <figure class="shot">
             <img
               src="./screenshots/10-iflow-parametric-perfusion.png"
-              alt="TORQ M1 Colour flow map syngo iFlow color-coded Time-to-Peak perfusion map across both planes with the floating Contrast arrival dual-ROI curve card"
+              alt="TORQ Colour flow map syngo iFlow color-coded Time-to-Peak perfusion map across both planes with the floating Contrast arrival dual-ROI curve card"
               loading="lazy"
             />
             <figcaption>
@@ -1559,7 +1545,7 @@
           <figure class="shot">
             <img
               src="./screenshots/11-blind-exam-mode.png"
-              alt="TORQ M1 Torq Exam Blind Exam mode showing pure biplane fluoroscopy with the Exam chip in the top bar and all training aids hidden"
+              alt="TORQ Torq Exam Blind Exam mode showing pure biplane fluoroscopy with the Exam chip in the top bar and all training aids hidden"
               loading="lazy"
             />
             <figcaption>
@@ -1586,7 +1572,7 @@
           <figure class="shot">
             <img
               src="./screenshots/12-case-debrief-force-ghost.png"
-              alt="TORQ M1 Results debrief modal showing mTICI 3 verdict, circular score ring, five metric tiles, Force trace tab against the Expert range 1.2 to 6.2 N band, and Export menu"
+              alt="TORQ Results debrief modal showing mTICI 3 verdict, circular score ring, five metric tiles, Force trace tab against the Expert range 1.2 to 6.2 N band, and Export menu"
               loading="lazy"
             />
             <figcaption>
@@ -1607,7 +1593,7 @@
           <figure class="shot">
             <img
               src="./screenshots/17-alara-skin-dose-debrief.png"
-              alt="TORQ M1 Results modal on the Skin dose tab showing the 18x9 ALARA cranial entrance Peak Skin-Dose heatmap and 2,000 mGy limit readout"
+              alt="TORQ Results modal on the Skin dose tab showing the 18x9 ALARA cranial entrance Peak Skin-Dose heatmap and 2,000 mGy limit readout"
               loading="lazy"
             />
             <figcaption>
@@ -1631,11 +1617,11 @@
           <figure class="shot">
             <img
               src="./screenshots/13-controls-hardware-rig.png"
-              alt="TORQ M1 More Settings panel showing the two-option Theme switcher Vulcanite and Glacier vs Wetzlar Red, Preferences, Help shortcuts, and Torq Bench USB rig connection"
+              alt="TORQ More Settings panel showing the two-option Theme switcher Vulcanite and Glacier vs Wetzlar Red, Preferences, Help shortcuts, and Torq Bench USB rig connection"
               loading="lazy"
             />
             <figcaption>
-              <span><strong>Settings, Themes &amp; Torq Bench:</strong> Live 2-option <code>TORQ M1</code> theme switcher (<code>Vulcanite &amp; Glacier</code> / <code>Wetzlar Red</code>), Sound &amp; Precision controls toggles, Controls/Shortcuts access, and <code>Torq Bench (USB rig)</code> pairing.</span>
+              <span><strong>Settings, Themes &amp; Torq Bench:</strong> Live 2-option <code>TORQ</code> theme switcher (<code>Vulcanite &amp; Glacier</code> / <code>Wetzlar Red</code>), Sound &amp; Precision controls toggles, Controls/Shortcuts access, and <code>Torq Bench (USB rig)</code> pairing.</span>
               <span class="zoom-hint">Click to zoom</span>
             </figcaption>
           </figure>
@@ -1773,7 +1759,7 @@
               <div class="card-kicker">Hardware Acceleration</div>
               <h4>Verify WASM &amp; WebGL2 Status</h4>
               <p>
-                TORQ M1 runs best in desktop Chrome, Edge, Firefox, or Safari with hardware WebGL2 enabled. Check
+                TORQ runs best in desktop Chrome, Edge, Firefox, or Safari with hardware WebGL2 enabled. Check
                 <strong>More → Settings</strong> (bottom status lines) to confirm <em>Physics engine: accelerated</em> and
                 <em>X-ray engine: graphics card</em>.
               </p>
@@ -1783,7 +1769,7 @@
           <div class="callout">
             <div class="callout-title">Educational &amp; Research Notice</div>
             <p>
-              TORQ M1 is a physics-based educational, research, and surgical-training simulator
+              TORQ is a physics-based educational, research, and surgical-training simulator
               and is not a certified clinical medical device. Real anonymized CTA and 3T TOF-MRA scans are derived from the
               <strong>TopCoW 2024 Benchmark</strong> (University Hospital Zurich, licensed under
               <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener noreferrer">CC-BY-NC-SA 4.0</a>).
@@ -1791,8 +1777,8 @@
           </div>
 
           <footer class="doc-footer">
-            <span>TORQ M1 — Quiet hands. Clear vessels.</span>
-            <span><a href="../">Launch TORQ M1 →</a> · <a href="#overview">Back to top ↑</a></span>
+            <span>TORQ — Neurointerventional Thrombectomy Simulator</span>
+            <span><a href="../">Launch TORQ →</a> · <a href="#overview">Back to top ↑</a></span>
           </footer>
         </section>
       </main>
@@ -1811,7 +1797,7 @@
         const html = document.documentElement;
         const themeBtn = document.getElementById('themeToggle');
         const themeMeta = document.querySelector('meta[name="theme-color"]');
-        const STORAGE_KEY = 'torq-m1-docs-theme';
+        const STORAGE_KEY = 'torq-docs-theme';
 
         function syncThemeUi(mode) {
           html.setAttribute('data-theme', mode);

@@ -162,7 +162,7 @@ function formatArmAngle(angles: CArmAngles): string {
 
 // ----------------------------------------------------------------------------
 // Chrome drawn on the canvas (label plates, markers, teaching overlay).
-// TORQ M1 precision monochrome tokens; the X-ray picture itself never uses these.
+// TORQ precision monochrome tokens; the X-ray picture itself never uses these.
 // ----------------------------------------------------------------------------
 const CHROME_FONT_FAMILY = '"IBM Plex Mono", ui-monospace, monospace';
 const CHROME_LABEL_FONT = `500 10px ${CHROME_FONT_FAMILY}`;

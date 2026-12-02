@@ -12,12 +12,12 @@
 @tailwind utilities;
 
 /* ==========================================================================
-   TORQ M1 — Wetzlar Precision Design System
+   TORQ — Wetzlar Precision Design System
 
    Default: `torq-glacier` (Vulcanite & Glacier · Glacier Blue dot #5bb6df)
    Switchable live via `data-brand` on <html>:
-     - torq-glacier : TORQ M1 — Vulcanite & Glacier (Barlow + IBM Plex Mono)
-     - torq-red     : TORQ M1 — Wetzlar Red        (Barlow + IBM Plex Mono)
+     - torq-glacier : TORQ — Vulcanite & Glacier (Barlow + IBM Plex Mono)
+     - torq-red     : TORQ — Wetzlar Red        (Barlow + IBM Plex Mono)
 
    Colours are RGB triplets so Tailwind can apply alpha: rgb(var(--c-accent) / 0.12)
    ========================================================================== */
